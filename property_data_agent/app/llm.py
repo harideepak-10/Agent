@@ -1,0 +1,82 @@
+"""Thin LLM wrapper — Anthropic or Groq — that returns parsed JSON."""
+from __future__ import annotations
+
+import json
+import re
+from typing import Protocol
+
+from .config import settings
+
+
+class LLMClient(Protocol):
+    def complete_json(self, system: str, user: str) -> dict: ...
+    def complete_text(self, system: str, user: str) -> str: ...
+
+
+def _parse_json(text: str) -> dict:
+    text = text.strip()
+    # strip ```json fences if the model added them
+    fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    if fence:
+        text = fence.group(1).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start:
+            return json.loads(text[start : end + 1])
+        raise
+
+
+class AnthropicClient:
+    def __init__(self, api_key: str, model: str):
+        import anthropic
+
+        self._client = anthropic.Anthropic(api_key=api_key)
+        self._model = model
+
+    def complete_text(self, system: str, user: str) -> str:
+        resp = self._client.messages.create(
+            model=self._model,
+            max_tokens=2000,
+            temperature=0,
+            system=system,
+            messages=[{"role": "user", "content": user}],
+        )
+        return "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
+
+    def complete_json(self, system: str, user: str) -> dict:
+        return _parse_json(self.complete_text(system + "\nRespond with JSON only.", user))
+
+
+class GroqClient:
+    def __init__(self, api_key: str, model: str):
+        from groq import Groq
+
+        self._client = Groq(api_key=api_key)
+        self._model = model
+
+    def _chat(self, system: str, user: str, json_mode: bool) -> str:
+        kwargs = {"response_format": {"type": "json_object"}} if json_mode else {}
+        resp = self._client.chat.completions.create(
+            model=self._model,
+            temperature=0,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+            **kwargs,
+        )
+        return resp.choices[0].message.content or ""
+
+    def complete_text(self, system: str, user: str) -> str:
+        return self._chat(system, user, json_mode=False)
+
+    def complete_json(self, system: str, user: str) -> dict:
+        return _parse_json(self._chat(system + "\nRespond with JSON only.", user, json_mode=True))
+
+
+def get_llm() -> LLMClient:
+    provider = settings.llm_provider.lower()
+    if provider == "anthropic":
+        return AnthropicClient(settings.anthropic_api_key, settings.anthropic_model)
+    if provider == "groq":
+        return GroqClient(settings.groq_api_key, settings.groq_model)
+    raise ValueError(f"Unknown LLM_PROVIDER: {settings.llm_provider}")
