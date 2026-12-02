@@ -1,0 +1,62 @@
+:root {
+  --bg: #f5f6f8; --panel: #fff; --text: #1d2330; --muted: #6b7280; --line: #e5e7eb;
+  --accent: #2563eb; --ok: #16a34a; --warn: #d97706; --bad: #dc2626;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+header { display: flex; justify-content: space-between; align-items: center; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 15px; margin: 0 0 10px; }
+.api { display: flex; gap: 6px; align-items: center; }
+.api input { width: 300px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: #ccc; display: inline-block; }
+.dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); }
+
+main { display: grid; grid-template-columns: 260px 1fr 320px; gap: 14px; padding: 14px; height: calc(100vh - 58px); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; overflow: auto; }
+
+input, select, textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+button { padding: 8px 14px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font: inherit; cursor: pointer; }
+button:disabled { opacity: .45; cursor: default; }
+button.ghost { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+form { display: grid; gap: 8px; margin-bottom: 12px; }
+
+#sessionList { list-style: none; padding: 0; margin: 0; }
+#sessionList li { padding: 8px; border-radius: 6px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+#sessionList li:hover, #sessionList li.active { background: #eef2ff; }
+
+.badge { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: #e5e7eb; text-transform: capitalize; white-space: nowrap; }
+.badge.collecting { background: #fef3c7; color: #92400e; }
+.badge.ready_for_review { background: #dbeafe; color: #1e40af; }
+.badge.approved { background: #dcfce7; color: #166534; }
+.hidden { display: none; }
+
+.chat { display: flex; flex-direction: column; }
+.chat-head { display: flex; justify-content: space-between; align-items: center; }
+.messages { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px; }
+.msg { max-width: 80%; padding: 10px 12px; border-radius: 10px; white-space: pre-wrap; }
+.msg .who { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+.msg.agent { background: #f1f5f9; align-self: flex-start; }
+.msg.owner { background: #dbeafe; align-self: flex-end; }
+.composer { grid-template-columns: 1fr auto; align-items: end; margin: 10px 0 0; }
+
+.progress-head { display: flex; justify-content: space-between; }
+.bar { height: 8px; background: var(--line); border-radius: 99px; overflow: hidden; margin-bottom: 12px; }
+#barFill { height: 100%; width: 0; background: var(--ok); transition: width .3s; }
+#sections { list-style: none; padding: 0; margin: 0 0 12px; }
+#sections li { display: flex; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+#sections li.done .tick { color: var(--ok); }
+#sections small { color: var(--muted); }
+.tick { width: 16px; }
+
+.alert { padding: 8px; border-radius: 6px; margin-bottom: 6px; font-size: 13px; }
+.alert.warn { background: #fef3c7; } .alert.conflict { background: #fee2e2; }
+.actions { display: flex; gap: 8px; margin: 10px 0; }
+details summary { cursor: pointer; color: var(--accent); margin: 6px 0; }
+.muted { color: var(--muted); }
+
+dialog { width: min(800px, 90vw); border: 0; border-radius: 10px; }
+dialog pre { max-height: 70vh; overflow: auto; background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 6px; font-size: 12px; }
+.toast { position: fixed; bottom: 20px; right: 20px; background: var(--text); color: #fff; padding: 10px 14px; border-radius: 8px; }
+
+@media (max-width: 1000px) { main { grid-template-columns: 1fr; height: auto; } .chat { min-height: 60vh; } }

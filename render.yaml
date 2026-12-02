@@ -1,0 +1,44 @@
+# Render Blueprint — creates both services from this repo.
+# Render dashboard → New → Blueprint → pick this repo.
+services:
+  # ---------- Backend: FastAPI web service ----------
+  - type: web
+    name: property-data-agent-api
+    runtime: python
+    plan: free
+    rootDir: property_data_agent
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: LLM_PROVIDER          # anthropic | groq
+        value: anthropic
+      - key: ANTHROPIC_API_KEY
+        sync: false                # you enter this in the Render dashboard
+      - key: ANTHROPIC_MODEL
+        value: claude-sonnet-5-5
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      - key: DB_PATH
+        value: property_data_agent.db
+      - key: ALLOWED_ORIGINS
+        value: "*"                 # tighten to the dashboard URL once deployed
+      - key: COMPANY_NAME
+        value: our team
+
+  # ---------- Frontend: static dashboard ----------
+  - type: web
+    name: property-data-agent-dashboard
+    runtime: static
+    rootDir: frontend
+    buildCommand: echo "window.API_URL = \"$API_URL\";" > config.js
+    staticPublishPath: .
+    autoDeploy: true
+    envVars:
+      - key: API_URL               # change if Render gives the API a different URL
+        value: https://property-data-agent-api.onrender.com

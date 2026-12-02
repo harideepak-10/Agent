@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Property Data Collection Agent</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header>
+    <h1>Property Data Collection Agent</h1>
+    <div class="api">
+      <span id="apiStatus" class="dot"></span>
+      <input id="apiUrl" title="API URL" />
+      <button id="saveApi" class="ghost">Set API</button>
+    </div>
+  </header>
+
+  <main>
+    <aside class="panel">
+      <h2>Sessions</h2>
+      <form id="startForm">
+        <input id="propertyId" placeholder="Property ID (e.g. P-001)" required />
+        <input id="ownerName" placeholder="Owner name" />
+        <button type="submit">Start onboarding</button>
+      </form>
+      <ul id="sessionList"></ul>
+    </aside>
+
+    <section class="panel chat">
+      <div class="chat-head">
+        <h2 id="chatTitle">Conversation</h2>
+        <span id="statusBadge" class="badge hidden"></span>
+      </div>
+      <div id="messages" class="messages"><p class="muted">Start or pick a session.</p></div>
+      <form id="msgForm" class="composer">
+        <textarea id="msgText" rows="3" placeholder="Paste the owner's reply here…" disabled></textarea>
+        <button type="submit" id="sendBtn" disabled>Send</button>
+      </form>
+    </section>
+
+    <aside class="panel">
+      <div class="progress-head">
+        <h2>Sections</h2>
+        <span id="percent">0%</span>
+      </div>
+      <div class="bar"><div id="barFill"></div></div>
+      <ul id="sections"></ul>
+      <div id="alerts"></div>
+      <div class="actions">
+        <button id="approveBtn" disabled>Approve</button>
+        <button id="payloadBtn" class="ghost" disabled>Guesty payload</button>
+      </div>
+      <details id="opsBox">
+        <summary>Ops: set a field</summary>
+        <form id="opsForm">
+          <select id="opsField"></select>
+          <input id="opsValue" placeholder="Value" />
+          <button type="submit">Save</button>
+        </form>
+      </details>
+    </aside>
+  </main>
+
+  <dialog id="payloadDialog">
+    <pre id="payloadPre"></pre>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

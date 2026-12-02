@@ -5,7 +5,10 @@ Docs: http://localhost:8010/docs
 """
 from __future__ import annotations
 
+import os
+
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 
 from .agent import PropertyDataCollectionAgent
 from .config import settings
@@ -16,6 +19,15 @@ from .sections import SECTIONS
 from .store import SessionStore
 
 app = FastAPI(title="Property Data Collection Agent", version="0.1.0")
+
+# Comma-separated list of allowed frontend origins, e.g. https://property-data-agent-dashboard.onrender.com
+_origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_origins,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 _store = SessionStore(settings.db_path)
 try:
