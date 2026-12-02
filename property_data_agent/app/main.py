@@ -76,7 +76,14 @@ def start_session(req: StartRequest):
 @app.get("/sessions")
 def list_sessions(property_id: str | None = None):
     return [
-        {"id": s.id, "property_id": s.property_id, "status": s.status, "updated_at": s.updated_at}
+        {
+            "id": s.id,
+            "property_id": s.property_id,
+            "owner_name": s.owner_name,
+            "status": s.status,
+            "percent_complete": agent.status(s.id).percent_complete,
+            "updated_at": s.updated_at,
+        }
         for s in _store.list(property_id)
     ]
 

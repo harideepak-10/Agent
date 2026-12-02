@@ -3,69 +3,176 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Property Data Collection Agent</title>
+  <title>Property Onboarding</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <header>
-    <h1>Property Data Collection Agent</h1>
-    <div class="api">
-      <span id="apiStatus" class="dot"></span>
-      <input id="apiUrl" title="API URL" />
-      <button id="saveApi" class="ghost">Set API</button>
+  <a class="skip" href="#workspace">Skip to workspace</a>
+
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M4 15 16 5l12 10v12H4z" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/>
+        <circle cx="16" cy="18" r="3" fill="currentColor"/>
+        <path d="M16 21v4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+      </svg>
+      <span id="brandName">Property Onboarding</span>
+    </div>
+    <div class="topbar-right">
+      <button id="connBtn" class="conn" type="button" aria-haspopup="dialog">
+        <span class="conn-dot"></span><span id="connText">Connecting…</span>
+      </button>
+      <button id="newBtn" class="btn btn-primary" type="button">New property</button>
     </div>
   </header>
 
-  <main>
-    <aside class="panel">
-      <h2>Sessions</h2>
-      <form id="startForm">
-        <input id="propertyId" placeholder="Property ID (e.g. P-001)" required />
-        <input id="ownerName" placeholder="Owner name" />
-        <button type="submit">Start onboarding</button>
-      </form>
-      <ul id="sessionList"></ul>
+  <div id="llmNotice" class="notice" hidden>
+    Owner replies won't be read automatically until an AI key is added to the API service on Render.
+    You can still send the questions and fill details in by hand.
+  </div>
+
+  <main id="workspace" class="workspace">
+    <!-- Property list -->
+    <aside class="col col-list" aria-label="Properties">
+      <div class="list-head">
+        <h2>Properties</h2>
+        <span id="listCount" class="count"></span>
+      </div>
+      <input id="search" class="search" type="search" placeholder="Search by property ID" aria-label="Search properties" />
+      <ul id="propertyList" class="property-list"></ul>
     </aside>
 
-    <section class="panel chat">
-      <div class="chat-head">
-        <h2 id="chatTitle">Conversation</h2>
-        <span id="statusBadge" class="badge hidden"></span>
+    <!-- Welcome (no property selected) -->
+    <section id="welcome" class="col col-main welcome">
+      <div class="welcome-inner">
+        <h1>From signed agreement to listing-ready, without the back-and-forth.</h1>
+        <p class="lede">
+          The onboarding assistant chats with each owner, picks the details out of their replies,
+          checks them, and only asks for what's still missing. Your team reviews and approves —
+          then the listing is ready for Guesty.
+        </p>
+        <div class="welcome-actions">
+          <button id="welcomeNew" class="btn btn-primary btn-lg" type="button">Onboard a property</button>
+          <button id="demoBtn" class="btn btn-ghost btn-lg" type="button">Try a sample villa</button>
+        </div>
+        <ol class="how">
+          <li><strong>Owner gets a friendly message</strong><span>asking for the first few details.</span></li>
+          <li><strong>They reply however they like</strong><span>in one line or a long paragraph. The assistant sorts it out.</span></li>
+          <li><strong>Your team approves</strong><span>once every room on the plan is filled in.</span></li>
+        </ol>
       </div>
-      <div id="messages" class="messages"><p class="muted">Start or pick a session.</p></div>
-      <form id="msgForm" class="composer">
-        <textarea id="msgText" rows="3" placeholder="Paste the owner's reply here…" disabled></textarea>
-        <button type="submit" id="sendBtn" disabled>Send</button>
-      </form>
+      <figure class="welcome-plan" aria-hidden="true">
+        <div class="plan plan-demo" id="demoPlan"></div>
+        <figcaption>Each room is one part of the listing. It fills in as the owner answers.</figcaption>
+      </figure>
     </section>
 
-    <aside class="panel">
-      <div class="progress-head">
-        <h2>Sections</h2>
-        <span id="percent">0%</span>
+    <!-- Conversation -->
+    <section id="chat" class="col col-main chat" hidden aria-label="Conversation with owner">
+      <div class="chat-head">
+        <div>
+          <h2 id="chatTitle">Property</h2>
+          <p id="chatSub" class="sub"></p>
+        </div>
+        <span id="statusChip" class="chip"></span>
       </div>
-      <div class="bar"><div id="barFill"></div></div>
-      <ul id="sections"></ul>
-      <div id="alerts"></div>
-      <div class="actions">
-        <button id="approveBtn" disabled>Approve</button>
-        <button id="payloadBtn" class="ghost" disabled>Guesty payload</button>
+      <div id="messages" class="messages" aria-live="polite"></div>
+      <div id="samples" class="samples" hidden>
+        <span class="samples-label">Sample owner replies</span>
+        <div id="sampleChips" class="sample-chips"></div>
       </div>
-      <details id="opsBox">
-        <summary>Ops: set a field</summary>
-        <form id="opsForm">
-          <select id="opsField"></select>
-          <input id="opsValue" placeholder="Value" />
-          <button type="submit">Save</button>
-        </form>
-      </details>
+      <form id="composer" class="composer">
+        <label for="msgText" class="sr-only">Owner's reply</label>
+        <textarea id="msgText" rows="2" placeholder="Paste the owner's reply here…"></textarea>
+        <button id="sendBtn" class="btn btn-primary" type="submit">Send</button>
+      </form>
+      <p class="hint">Press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to send</p>
+    </section>
+
+    <!-- Readiness -->
+    <aside id="readiness" class="col col-side" hidden aria-label="Listing readiness">
+      <div class="ready-head">
+        <div>
+          <h2>Listing readiness</h2>
+          <p id="readySub" class="sub"></p>
+        </div>
+        <div class="pct"><span id="pct">0</span><small>%</small></div>
+      </div>
+      <div id="plan" class="plan" role="list"></div>
+      <div class="legend">
+        <span><i class="sw sw-done"></i>Complete</span>
+        <span><i class="sw sw-part"></i>In progress</span>
+        <span><i class="sw sw-empty"></i>Not started</span>
+      </div>
+
+      <div id="issues" class="issues"></div>
+
+      <div class="side-actions">
+        <button id="approveBtn" class="btn btn-primary" type="button" disabled>Approve listing</button>
+        <button id="payloadBtn" class="btn btn-ghost" type="button">View Guesty data</button>
+      </div>
+
+      <h3 class="details-title">Collected details</h3>
+      <div id="details" class="details"></div>
     </aside>
   </main>
 
-  <dialog id="payloadDialog">
-    <pre id="payloadPre"></pre>
-    <form method="dialog"><button>Close</button></form>
+  <!-- New property dialog -->
+  <dialog id="newDialog" class="dialog">
+    <form id="newForm" method="dialog">
+      <h2>Onboard a new property</h2>
+      <p class="sub">We'll write the first message to the owner. You can add anything you already know later.</p>
+      <label>Property ID<input id="fPropertyId" required placeholder="e.g. GOA-0142" /></label>
+      <label>Owner name<input id="fOwnerName" placeholder="e.g. Ravi Kumar" /></label>
+      <label>Owner email <span class="opt">optional</span><input id="fOwnerEmail" type="email" placeholder="owner@example.com" /></label>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+        <button type="submit" class="btn btn-primary">Start onboarding</button>
+      </div>
+    </form>
   </dialog>
+
+  <!-- Edit field dialog -->
+  <dialog id="editDialog" class="dialog">
+    <form id="editForm" method="dialog">
+      <h2 id="editTitle">Edit detail</h2>
+      <p id="editHelp" class="sub"></p>
+      <div id="editInputWrap"></div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+        <button type="submit" class="btn btn-primary">Save detail</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Payload dialog -->
+  <dialog id="payloadDialog" class="dialog dialog-wide">
+    <div class="payload-head">
+      <h2>Guesty listing data</h2>
+      <button id="copyPayload" class="btn btn-ghost" type="button">Copy</button>
+    </div>
+    <p class="sub">This is what the Guesty sync step will send.</p>
+    <pre id="payloadPre"></pre>
+    <div class="dialog-actions"><button type="button" class="btn btn-primary" data-close>Close</button></div>
+  </dialog>
+
+  <!-- Connection dialog -->
+  <dialog id="connDialog" class="dialog">
+    <form id="connForm" method="dialog">
+      <h2>API connection</h2>
+      <p id="connHelp" class="sub"></p>
+      <label>API address<input id="apiUrl" placeholder="https://your-api.onrender.com" /></label>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+        <button type="submit" class="btn btn-primary">Save and reconnect</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
 
   <script src="config.js"></script>
   <script src="app.js"></script>
