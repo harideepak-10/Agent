@@ -1,0 +1,280 @@
+"""Database tables."""
+from __future__ import annotations
+
+import enum
+import secrets
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import JSON, Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .db import Base
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class PropertyStage(str, enum.Enum):
+    awaiting_inspection = "awaiting_inspection"   # no submitted inspection yet
+    gaps_found = "gaps_found"                     # open findings not yet in a purchase request
+    purchasing = "purchasing"                     # requests waiting on approval / vendor / quote
+    in_transit = "in_transit"                     # confirmed, being delivered
+    awaiting_install = "awaiting_install"         # delivered, not yet installed
+    ready = "ready"                               # inspected and nothing outstanding
+
+
+class QtyRule(str, enum.Enum):
+    fixed = "fixed"                       # qty
+    per_bed = "per_bed"                   # qty × beds
+    per_guest = "per_guest"               # qty × max guests
+    per_bedroom = "per_bedroom"           # qty × bedrooms
+    per_bedroom_plus_one = "per_bedroom_plus_one"   # qty × bedrooms + 1
+    per_bathroom = "per_bathroom"         # qty × bathrooms (rounded up)
+
+
+class Condition(str, enum.Enum):
+    good = "good"
+    damaged = "damaged"
+    missing = "missing"
+
+
+class FindingReason(str, enum.Enum):
+    missing = "missing"
+    insufficient = "insufficient"
+    damaged = "damaged"
+    ai_detected = "ai_detected"
+
+
+class FindingStatus(str, enum.Enum):
+    open = "open"
+    requested = "requested"       # on a purchase request
+    ordered = "ordered"
+    delivered = "delivered"
+    resolved = "resolved"         # installed / fixed
+    dismissed = "dismissed"
+
+
+class Channel(str, enum.Enum):
+    email = "email"
+    whatsapp = "whatsapp"
+    email_and_whatsapp = "email_and_whatsapp"
+    online_store = "online_store"
+
+
+class PRStatus(str, enum.Enum):
+    pending_approval = "pending_approval"
+    approved = "approved"           # approved, not yet sent (channel failed or manual send)
+    sent = "sent"                   # sent to vendor, waiting for quote
+    quote_review = "quote_review"   # vendor quote above tolerance → needs approval
+    confirmed = "confirmed"         # vendor confirmed / store order placed
+    dispatched = "dispatched"
+    delivered = "delivered"
+    installed = "installed"
+    rejected = "rejected"
+    cancelled = "cancelled"
+
+
+class Property(Base):
+    __tablename__ = "properties"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    property_type: Mapped[Optional[str]] = mapped_column(String(40))
+    bedrooms: Mapped[int] = mapped_column(Integer, default=0)
+    bathrooms: Mapped[float] = mapped_column(Float, default=1)
+    beds: Mapped[int] = mapped_column(Integer, default=1)
+    max_guests: Mapped[int] = mapped_column(Integer, default=1)
+    has_kitchen: Mapped[bool] = mapped_column(Boolean, default=True)
+    self_checkin: Mapped[bool] = mapped_column(Boolean, default=False)
+    street: Mapped[Optional[str]] = mapped_column(String(300))
+    unit: Mapped[Optional[str]] = mapped_column(String(50))
+    city: Mapped[Optional[str]] = mapped_column(String(100))
+    state: Mapped[Optional[str]] = mapped_column(String(100))
+    postal_code: Mapped[Optional[str]] = mapped_column(String(20))
+    country: Mapped[Optional[str]] = mapped_column(String(100))
+    owner_name: Mapped[Optional[str]] = mapped_column(String(200))
+    owner_email: Mapped[Optional[str]] = mapped_column(String(200))
+    owner_phone: Mapped[Optional[str]] = mapped_column(String(40))
+    site_contact_name: Mapped[Optional[str]] = mapped_column(String(200))
+    site_contact_phone: Mapped[Optional[str]] = mapped_column(String(40))
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    stage: Mapped[PropertyStage] = mapped_column(Enum(PropertyStage), default=PropertyStage.awaiting_inspection)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    inspections: Mapped[list["Inspection"]] = relationship(back_populates="property", cascade="all, delete-orphan")
+    findings: Mapped[list["Finding"]] = relationship(back_populates="property", cascade="all, delete-orphan")
+
+    @property
+    def address(self) -> str:
+        return ", ".join(x for x in [self.street, self.unit, self.city, self.state, self.postal_code, self.country] if x)
+
+
+class CatalogItem(Base):
+    """What a guest-ready property must have, and how many."""
+    __tablename__ = "catalog_items"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    category: Mapped[str] = mapped_column(String(64), index=True)
+    unit: Mapped[str] = mapped_column(String(20), default="pcs")
+    qty_rule: Mapped[QtyRule] = mapped_column(Enum(QtyRule), default=QtyRule.fixed)
+    qty: Mapped[float] = mapped_column(Float, default=1)
+    # only needed when the property has a kitchen / isn't self check-in, etc.
+    condition_field: Mapped[Optional[str]] = mapped_column(String(64))
+    condition_value: Mapped[Optional[bool]] = mapped_column(Boolean)
+    unit_price_estimate: Mapped[float] = mapped_column(Float, default=0)
+    store_sku: Mapped[Optional[str]] = mapped_column(String(100))
+    description: Mapped[Optional[str]] = mapped_column(Text)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Inspection(Base):
+    __tablename__ = "inspections"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    property_id: Mapped[int] = mapped_column(ForeignKey("properties.id", ondelete="CASCADE"), index=True)
+    inspector_name: Mapped[str] = mapped_column(String(200))
+    inspected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    general_notes: Mapped[Optional[str]] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="draft")   # draft | submitted | analyzed
+    ai_summary: Mapped[Optional[str]] = mapped_column(Text)
+    analysis_error: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    property: Mapped[Property] = relationship(back_populates="inspections")
+    items: Mapped[list["InspectionItem"]] = relationship(back_populates="inspection", cascade="all, delete-orphan")
+    photos: Mapped[list["InspectionPhoto"]] = relationship(back_populates="inspection", cascade="all, delete-orphan")
+
+
+class InspectionItem(Base):
+    __tablename__ = "inspection_items"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    inspection_id: Mapped[int] = mapped_column(ForeignKey("inspections.id", ondelete="CASCADE"), index=True)
+    catalog_item_id: Mapped[Optional[int]] = mapped_column(ForeignKey("catalog_items.id"))
+    name: Mapped[str] = mapped_column(String(200))          # catalog name or free text ("bathroom mirror")
+    category: Mapped[Optional[str]] = mapped_column(String(64))
+    present_qty: Mapped[float] = mapped_column(Float, default=0)
+    damaged_qty: Mapped[float] = mapped_column(Float, default=0)
+    condition: Mapped[Condition] = mapped_column(Enum(Condition), default=Condition.good)
+    needed_qty: Mapped[Optional[float]] = mapped_column(Float)   # for items not in the catalog: how many to buy
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+
+    inspection: Mapped[Inspection] = relationship(back_populates="items")
+    catalog_item: Mapped[Optional[CatalogItem]] = relationship()
+
+
+class InspectionPhoto(Base):
+    __tablename__ = "inspection_photos"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    inspection_id: Mapped[int] = mapped_column(ForeignKey("inspections.id", ondelete="CASCADE"), index=True)
+    item_id: Mapped[Optional[int]] = mapped_column(ForeignKey("inspection_items.id"))
+    path: Mapped[str] = mapped_column(String(500))
+    caption: Mapped[Optional[str]] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    inspection: Mapped[Inspection] = relationship(back_populates="photos")
+
+
+class Finding(Base):
+    """Something the property needs: a missing, short, damaged or AI-spotted item."""
+    __tablename__ = "findings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    property_id: Mapped[int] = mapped_column(ForeignKey("properties.id", ondelete="CASCADE"), index=True)
+    inspection_id: Mapped[Optional[int]] = mapped_column(ForeignKey("inspections.id"))
+    catalog_item_id: Mapped[Optional[int]] = mapped_column(ForeignKey("catalog_items.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    category: Mapped[str] = mapped_column(String(64), default="General")
+    required_qty: Mapped[float] = mapped_column(Float, default=0)
+    usable_qty: Mapped[float] = mapped_column(Float, default=0)
+    shortfall_qty: Mapped[float] = mapped_column(Float)
+    reason: Mapped[FindingReason] = mapped_column(Enum(FindingReason))
+    source: Mapped[str] = mapped_column(String(10), default="rule")   # rule | ai | manual
+    detail: Mapped[Optional[str]] = mapped_column(Text)
+    unit_price_estimate: Mapped[float] = mapped_column(Float, default=0)
+    status: Mapped[FindingStatus] = mapped_column(Enum(FindingStatus), default=FindingStatus.open)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    property: Mapped[Property] = relationship(back_populates="findings")
+    catalog_item: Mapped[Optional[CatalogItem]] = relationship()
+
+
+class Vendor(Base):
+    __tablename__ = "vendors"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    contact_name: Mapped[Optional[str]] = mapped_column(String(200))
+    email: Mapped[Optional[str]] = mapped_column(String(200))
+    whatsapp: Mapped[Optional[str]] = mapped_column(String(40))     # E.164, e.g. +919876543210
+    channel: Mapped[Channel] = mapped_column(Enum(Channel), default=Channel.email)
+    categories: Mapped[list] = mapped_column(JSON, default=list)    # ["Safety", "Linen"] or ["*"]
+    cities: Mapped[list] = mapped_column(JSON, default=list)        # [] = serves everywhere
+    priority: Mapped[int] = mapped_column(Integer, default=100)     # lower = preferred
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+
+
+class PurchaseRequest(Base):
+    __tablename__ = "purchase_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[str] = mapped_column(String(20), unique=True, index=True)
+    property_id: Mapped[int] = mapped_column(ForeignKey("properties.id", ondelete="CASCADE"), index=True)
+    vendor_id: Mapped[int] = mapped_column(ForeignKey("vendors.id"))
+    channel: Mapped[Channel] = mapped_column(Enum(Channel))
+    status: Mapped[PRStatus] = mapped_column(Enum(PRStatus), default=PRStatus.pending_approval, index=True)
+    estimate_total: Mapped[float] = mapped_column(Float, default=0)
+    quoted_total: Mapped[Optional[float]] = mapped_column(Float)
+    currency: Mapped[str] = mapped_column(String(3), default="INR")
+    requested_by: Mapped[str] = mapped_column(String(100), default="agent")
+    approved_by: Mapped[Optional[str]] = mapped_column(String(100))
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    needed_by: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    vendor_token: Mapped[str] = mapped_column(String(64), unique=True, default=lambda: secrets.token_urlsafe(24))
+    external_order_id: Mapped[Optional[str]] = mapped_column(String(100))
+    carrier: Mapped[Optional[str]] = mapped_column(String(100))
+    tracking_number: Mapped[Optional[str]] = mapped_column(String(100))
+    tracking_url: Mapped[Optional[str]] = mapped_column(String(500))
+    eta: Mapped[Optional[str]] = mapped_column(String(40))
+    vendor_note: Mapped[Optional[str]] = mapped_column(Text)
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    property: Mapped[Property] = relationship()
+    vendor: Mapped[Vendor] = relationship()
+    lines: Mapped[list["PurchaseLine"]] = relationship(back_populates="request", cascade="all, delete-orphan")
+    events: Mapped[list["TrackingEvent"]] = relationship(back_populates="request", cascade="all, delete-orphan",
+                                                          order_by="TrackingEvent.at")
+
+
+class PurchaseLine(Base):
+    __tablename__ = "purchase_lines"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("purchase_requests.id", ondelete="CASCADE"), index=True)
+    finding_id: Mapped[Optional[int]] = mapped_column(ForeignKey("findings.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    store_sku: Mapped[Optional[str]] = mapped_column(String(100))
+    qty: Mapped[float] = mapped_column(Float)
+    unit: Mapped[str] = mapped_column(String(20), default="pcs")
+    unit_price_estimate: Mapped[float] = mapped_column(Float, default=0)
+    unit_price_quoted: Mapped[Optional[float]] = mapped_column(Float)
+    available: Mapped[Optional[bool]] = mapped_column(Boolean)
+    note: Mapped[Optional[str]] = mapped_column(String(300))
+
+    request: Mapped[PurchaseRequest] = relationship(back_populates="lines")
+    finding: Mapped[Optional[Finding]] = relationship()
+
+
+class TrackingEvent(Base):
+    __tablename__ = "tracking_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("purchase_requests.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(40))
+    actor: Mapped[str] = mapped_column(String(100))      # system | team:<name> | vendor | store
+    note: Mapped[Optional[str]] = mapped_column(Text)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    request: Mapped[PurchaseRequest] = relationship(back_populates="events")

@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+import hmac
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Header, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..config import settings
+from ..db import get_db
+from ..deps import get_pr, get_property, get_vendor, pr_out, require_api_key
+from ..models import Finding, PRStatus, Property, PurchaseRequest, Vendor
+from ..schemas import (
+    ApproveIn, AutoPurchaseOut, FindingOut, PurchaseRequestCreate, PurchaseRequestOut, QuoteIn, RejectIn,
+    StatusUpdateIn, StoreWebhookIn,
+)
+from ..services import procurement, stage
+from ..services.procurement import ProcurementError
+from ..stores import StoreError
+
+router = APIRouter(tags=["Purchasing"], dependencies=[Depends(require_api_key)])
+webhooks = APIRouter(tags=["Webhooks"])
+
+
+def _done(db: Session, pr: PurchaseRequest) -> PurchaseRequestOut:
+    stage.recompute(db, pr.property)
+    db.commit()
+    db.refresh(pr)
+    return pr_out(pr)
+
+
+def _guard(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except ProcurementError as e:
+        raise HTTPException(409, str(e))
+    except StoreError as e:
+        raise HTTPException(502, str(e))
+
+
+@router.get("/purchase-requests", response_model=list[PurchaseRequestOut])
+def list_requests(status: Optional[PRStatus] = None, property_id: Optional[int] = None,
+                  vendor_id: Optional[int] = None, db: Session = Depends(get_db)):
+    stmt = select(PurchaseRequest).order_by(PurchaseRequest.created_at.desc())
+    if status:
+        stmt = stmt.where(PurchaseRequest.status == status)
+    if property_id:
+        stmt = stmt.where(PurchaseRequest.property_id == property_id)
+    if vendor_id:
+        stmt = stmt.where(PurchaseRequest.vendor_id == vendor_id)
+    return [pr_out(p) for p in db.scalars(stmt.limit(200))]
+
+
+@router.post("/properties/{property_id}/purchase-requests", response_model=PurchaseRequestOut, status_code=201,
+             summary="Create a request for chosen findings and vendor")
+def create_request(body: PurchaseRequestCreate, prop: Property = Depends(get_property), db: Session = Depends(get_db)):
+    vendor = db.get(Vendor, body.vendor_id)
+    if not vendor:
+        raise HTTPException(404, "Vendor not found")
+    findings = db.scalars(select(Finding).where(Finding.id.in_(body.finding_ids))).all()
+    if len(findings) != len(set(body.finding_ids)):
+        raise HTTPException(404, "Some findings were not found")
+    pr = _guard(procurement.create_request, db, prop, vendor, findings, body.requested_by, body.needed_by, body.notes)
+    return _done(db, pr)
+
+
+@router.post("/properties/{property_id}/purchase-requests/auto", response_model=AutoPurchaseOut, status_code=201,
+             summary="Group all open findings by the best vendor for each category")
+def auto_requests(prop: Property = Depends(get_property), db: Session = Depends(get_db)):
+    created, unassigned = procurement.auto_requests(db, prop, requested_by="agent")
+    stage.recompute(db, prop)
+    db.commit()
+    return AutoPurchaseOut(created=[pr_out(p) for p in created],
+                           unassigned_findings=[FindingOut.model_validate(f) for f in unassigned])
+
+
+@router.get("/purchase-requests/{request_id}", response_model=PurchaseRequestOut)
+def read_request(pr: PurchaseRequest = Depends(get_pr)):
+    return pr_out(pr)
+
+
+@router.post("/purchase-requests/{request_id}/approve", response_model=PurchaseRequestOut,
+             summary="Approve: sends to the vendor or places the online order (also approves a quote under review)")
+def approve(body: ApproveIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+    _guard(procurement.approve, db, pr, body.approved_by)
+    return _done(db, pr)
+
+
+@router.post("/purchase-requests/{request_id}/reject", response_model=PurchaseRequestOut)
+def reject(body: RejectIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+    _guard(procurement.reject, pr, body.rejected_by, body.reason)
+    return _done(db, pr)
+
+
+@router.post("/purchase-requests/{request_id}/cancel", response_model=PurchaseRequestOut)
+def cancel(body: RejectIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+    _guard(procurement.cancel, pr, f"team:{body.rejected_by}", body.reason)
+    return _done(db, pr)
+
+
+@router.post("/purchase-requests/{request_id}/resend", response_model=PurchaseRequestOut,
+             summary="Send again (e.g. after fixing email / WhatsApp settings)")
+def resend(body: ApproveIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+    _guard(procurement.resend, pr, f"team:{body.approved_by}")
+    return _done(db, pr)
+
+
+@router.post("/purchase-requests/{request_id}/quote", response_model=PurchaseRequestOut,
+             summary="Enter the vendor's quote yourself (e.g. they replied by phone)")
+def team_quote(body: QuoteIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+    _guard(procurement.apply_quote, pr, [l.model_dump() for l in body.lines], body.eta, body.note, "team")
+    return _done(db, pr)
+
+
+@router.post("/purchase-requests/{request_id}/status", response_model=PurchaseRequestOut,
+             summary="Update delivery progress: confirmed → dispatched → delivered → installed")
+def update_status(body: StatusUpdateIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+    _guard(procurement.update_status, pr, body.status, f"team:{body.actor}", body.carrier, body.tracking_number,
+           body.tracking_url, body.eta, body.note)
+    return _done(db, pr)
+
+
+@router.post("/purchase-requests/{request_id}/refresh", response_model=PurchaseRequestOut,
+             summary="Online-store orders: fetch the latest status from the store")
+def refresh(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+    _guard(procurement.refresh_from_store, pr)
+    return _done(db, pr)
+
+
+@webhooks.post("/webhooks/store", response_model=PurchaseRequestOut,
+               summary="Online store pushes order updates here (header X-Webhook-Secret)")
+def store_webhook(body: StoreWebhookIn, x_webhook_secret: str | None = Header(default=None, alias="X-Webhook-Secret"),
+                  db: Session = Depends(get_db)):
+    if not settings.store_webhook_secret or not x_webhook_secret or \
+            not hmac.compare_digest(x_webhook_secret, settings.store_webhook_secret):
+        raise HTTPException(401, "Invalid webhook secret")
+    pr = db.scalar(select(PurchaseRequest).where(PurchaseRequest.external_order_id == body.external_order_id))
+    if not pr:
+        raise HTTPException(404, "No purchase request with that store order id")
+    procurement.apply_store_update(pr, body.model_dump())
+    return _done(db, pr)

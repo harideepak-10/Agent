@@ -1,0 +1,66 @@
+"""All settings come from environment variables (or a .env file)."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    pass
+
+
+def _list(name: str) -> list[str]:
+    return [v.strip() for v in os.getenv(name, "").split(",") if v.strip()]
+
+
+@dataclass
+class Settings:
+    # --- core ---
+    database_url: str = os.getenv("DATABASE_URL", "sqlite:///./readiness.db")
+    public_base_url: str = os.getenv("PUBLIC_BASE_URL", "http://localhost:8010").rstrip("/")
+    api_keys: list[str] = field(default_factory=lambda: _list("API_KEYS"))   # empty = auth off (dev only)
+    allowed_origins: list[str] = field(default_factory=lambda: _list("ALLOWED_ORIGINS") or ["*"])
+    upload_dir: str = os.getenv("UPLOAD_DIR", "./uploads")
+    currency: str = os.getenv("CURRENCY", "INR")
+    company_name: str = os.getenv("COMPANY_NAME", "Our team")
+
+    # --- AI ---
+    llm_provider: str = os.getenv("LLM_PROVIDER", "anthropic")   # anthropic | groq | none
+    anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "")
+    anthropic_model: str = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+    groq_api_key: str = os.getenv("GROQ_API_KEY", "")
+    groq_model: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+
+    # --- purchasing ---
+    # If a vendor's quote is more than this % above the approved estimate, it needs re-approval.
+    quote_tolerance_percent: float = float(os.getenv("QUOTE_TOLERANCE_PERCENT", "10"))
+    # After an inspection is analysed, draft purchase requests automatically (still need approval).
+    auto_create_requests: bool = os.getenv("AUTO_CREATE_REQUESTS", "true").lower() == "true"
+    max_photo_mb: int = int(os.getenv("MAX_PHOTO_MB", "10"))
+
+    # --- email (SMTP) ---
+    smtp_host: str = os.getenv("SMTP_HOST", "")
+    smtp_port: int = int(os.getenv("SMTP_PORT", "587"))
+    smtp_user: str = os.getenv("SMTP_USER", "")
+    smtp_password: str = os.getenv("SMTP_PASSWORD", "")
+    smtp_from: str = os.getenv("SMTP_FROM", "")
+    smtp_use_tls: bool = os.getenv("SMTP_USE_TLS", "true").lower() == "true"
+
+    # --- WhatsApp (Meta WhatsApp Cloud API) ---
+    whatsapp_token: str = os.getenv("WHATSAPP_TOKEN", "")
+    whatsapp_phone_number_id: str = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "")
+    # Business-initiated messages need an approved template. Body params: vendor name, request no., link.
+    whatsapp_template: str = os.getenv("WHATSAPP_TEMPLATE", "")
+    whatsapp_template_lang: str = os.getenv("WHATSAPP_TEMPLATE_LANG", "en")
+    whatsapp_api_version: str = os.getenv("WHATSAPP_API_VERSION", "v21.0")
+
+    # --- online store (see app/stores/rest_store.py for the expected API) ---
+    store_api_base: str = os.getenv("STORE_API_BASE", "").rstrip("/")
+    store_api_key: str = os.getenv("STORE_API_KEY", "")
+    store_webhook_secret: str = os.getenv("STORE_WEBHOOK_SECRET", "")
+
+
+settings = Settings()

@@ -1,0 +1,353 @@
+"""Request / response schemas."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Optional
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
+from .models import Channel, Condition, FindingReason, FindingStatus, PRStatus, PropertyStage, QtyRule
+
+
+class ORM(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+
+# ---------------------------------------------------------------- properties
+
+class PropertyBase(BaseModel):
+    name: Optional[str] = None
+    property_type: Optional[str] = Field(None, examples=["villa"])
+    bedrooms: Optional[int] = Field(None, ge=0, le=100)
+    bathrooms: Optional[float] = Field(None, ge=0, le=100)
+    beds: Optional[int] = Field(None, ge=0, le=200)
+    max_guests: Optional[int] = Field(None, ge=1, le=500)
+    has_kitchen: Optional[bool] = None
+    self_checkin: Optional[bool] = Field(None, description="True if the property already has a smart lock/keypad")
+    street: Optional[str] = None
+    unit: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    postal_code: Optional[str] = None
+    country: Optional[str] = None
+    owner_name: Optional[str] = None
+    owner_email: Optional[EmailStr] = None
+    owner_phone: Optional[str] = None
+    site_contact_name: Optional[str] = None
+    site_contact_phone: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class PropertyCreate(PropertyBase):
+    code: str = Field(..., min_length=1, max_length=64, examples=["GOA-0142"])
+    name: str
+    bedrooms: int = Field(..., ge=0, le=100)
+    bathrooms: float = Field(..., ge=0, le=100)
+    beds: int = Field(..., ge=0, le=200)
+    max_guests: int = Field(..., ge=1, le=500)
+
+
+class PropertyUpdate(PropertyBase):
+    pass
+
+
+class PropertyOut(PropertyBase, ORM):
+    id: int
+    code: str
+    stage: PropertyStage
+    address: str
+    created_at: datetime
+    updated_at: datetime
+
+
+# ---------------------------------------------------------------- catalog
+
+class CatalogItemIn(BaseModel):
+    key: str
+    name: str
+    category: str
+    unit: str = "pcs"
+    qty_rule: QtyRule = QtyRule.fixed
+    qty: float = 1
+    condition_field: Optional[str] = Field(None, description="Property field that must match, e.g. has_kitchen")
+    condition_value: Optional[bool] = None
+    unit_price_estimate: float = 0
+    store_sku: Optional[str] = None
+    description: Optional[str] = None
+    active: bool = True
+
+
+class CatalogItemUpdate(BaseModel):
+    name: Optional[str] = None
+    category: Optional[str] = None
+    unit: Optional[str] = None
+    qty_rule: Optional[QtyRule] = None
+    qty: Optional[float] = None
+    condition_field: Optional[str] = None
+    condition_value: Optional[bool] = None
+    unit_price_estimate: Optional[float] = None
+    store_sku: Optional[str] = None
+    description: Optional[str] = None
+    active: Optional[bool] = None
+
+
+class CatalogItemOut(CatalogItemIn, ORM):
+    id: int
+
+
+class ChecklistLine(BaseModel):
+    catalog_item_id: int
+    key: str
+    name: str
+    category: str
+    unit: str
+    required_qty: float
+
+
+# ---------------------------------------------------------------- inspections
+
+class InspectionItemIn(BaseModel):
+    catalog_item_id: Optional[int] = Field(None, description="Catalog item; leave empty for something not in the catalog")
+    name: Optional[str] = Field(None, description="Required when catalog_item_id is empty")
+    category: Optional[str] = None
+    present_qty: float = Field(0, ge=0, description="How many are at the property (including damaged ones)")
+    damaged_qty: float = Field(0, ge=0, description="How many of those are damaged / unusable")
+    condition: Optional[Condition] = None
+    needed_qty: Optional[float] = Field(None, gt=0, description="Items not in the catalog: how many to buy")
+    notes: Optional[str] = None
+
+
+class InspectionCreate(BaseModel):
+    inspector_name: str
+    inspected_at: Optional[datetime] = None
+    general_notes: Optional[str] = Field(None, description="Anything else the inspector noticed. The AI reads this.")
+    items: list[InspectionItemIn] = []
+    submit: bool = Field(False, description="Submit and analyse straight away")
+
+
+class InspectionItemOut(ORM):
+    id: int
+    catalog_item_id: Optional[int]
+    name: str
+    category: Optional[str]
+    present_qty: float
+    damaged_qty: float
+    condition: Condition
+    needed_qty: Optional[float] = None
+    notes: Optional[str]
+
+
+class PhotoOut(ORM):
+    id: int
+    item_id: Optional[int]
+    caption: Optional[str]
+    url: str
+
+
+class InspectionOut(ORM):
+    id: int
+    property_id: int
+    inspector_name: str
+    inspected_at: datetime
+    general_notes: Optional[str]
+    status: str
+    ai_summary: Optional[str]
+    analysis_error: Optional[str]
+    items: list[InspectionItemOut]
+    photos: list[PhotoOut] = []
+
+
+# ---------------------------------------------------------------- findings
+
+class FindingOut(ORM):
+    id: int
+    property_id: int
+    inspection_id: Optional[int]
+    catalog_item_id: Optional[int]
+    name: str
+    category: str
+    required_qty: float
+    usable_qty: float
+    shortfall_qty: float
+    reason: FindingReason
+    source: str
+    detail: Optional[str]
+    unit_price_estimate: float
+    status: FindingStatus
+    created_at: datetime
+
+
+class FindingCreate(BaseModel):
+    name: str
+    category: str = "General"
+    shortfall_qty: float = Field(..., gt=0)
+    catalog_item_id: Optional[int] = None
+    unit_price_estimate: float = 0
+    detail: Optional[str] = None
+
+
+class FindingUpdate(BaseModel):
+    shortfall_qty: Optional[float] = Field(None, gt=0)
+    unit_price_estimate: Optional[float] = None
+    status: Optional[FindingStatus] = Field(None, description="Use 'dismissed' to drop a finding")
+    detail: Optional[str] = None
+
+
+class AnalysisOut(BaseModel):
+    inspection_id: int
+    summary: Optional[str]
+    findings: list[FindingOut]
+    ai_used: bool
+    ai_error: Optional[str] = None
+
+
+# ---------------------------------------------------------------- vendors
+
+class VendorIn(BaseModel):
+    name: str
+    contact_name: Optional[str] = None
+    email: Optional[EmailStr] = None
+    whatsapp: Optional[str] = Field(None, examples=["+919876543210"])
+    channel: Channel = Channel.email
+    categories: list[str] = Field(default_factory=lambda: ["*"], description='Catalog categories served, or ["*"]')
+    cities: list[str] = Field(default_factory=list, description="Cities served; empty = everywhere")
+    priority: int = 100
+    active: bool = True
+    notes: Optional[str] = None
+
+
+class VendorUpdate(BaseModel):
+    name: Optional[str] = None
+    contact_name: Optional[str] = None
+    email: Optional[EmailStr] = None
+    whatsapp: Optional[str] = None
+    channel: Optional[Channel] = None
+    categories: Optional[list[str]] = None
+    cities: Optional[list[str]] = None
+    priority: Optional[int] = None
+    active: Optional[bool] = None
+    notes: Optional[str] = None
+
+
+class VendorOut(VendorIn, ORM):
+    id: int
+    email: Optional[str] = None
+
+
+# ---------------------------------------------------------------- purchasing
+
+class PurchaseLineOut(ORM):
+    id: int
+    finding_id: Optional[int]
+    name: str
+    store_sku: Optional[str]
+    qty: float
+    unit: str
+    unit_price_estimate: float
+    unit_price_quoted: Optional[float]
+    available: Optional[bool]
+    note: Optional[str]
+
+
+class TrackingEventOut(ORM):
+    status: str
+    actor: str
+    note: Optional[str]
+    at: datetime
+
+
+class PurchaseRequestOut(ORM):
+    id: int
+    number: str
+    property_id: int
+    vendor_id: int
+    vendor_name: str
+    channel: Channel
+    status: PRStatus
+    estimate_total: float
+    quoted_total: Optional[float]
+    currency: str
+    requested_by: str
+    approved_by: Optional[str]
+    approved_at: Optional[datetime]
+    sent_at: Optional[datetime]
+    needed_by: Optional[datetime]
+    external_order_id: Optional[str]
+    carrier: Optional[str]
+    tracking_number: Optional[str]
+    tracking_url: Optional[str]
+    eta: Optional[str]
+    vendor_note: Optional[str]
+    notes: Optional[str]
+    vendor_link: Optional[str] = None
+    lines: list[PurchaseLineOut]
+    events: list[TrackingEventOut]
+    created_at: datetime
+
+
+class PurchaseRequestCreate(BaseModel):
+    vendor_id: int
+    finding_ids: list[int] = Field(..., min_length=1)
+    needed_by: Optional[datetime] = None
+    notes: Optional[str] = None
+    requested_by: str = "team"
+
+
+class AutoPurchaseOut(BaseModel):
+    created: list[PurchaseRequestOut]
+    unassigned_findings: list[FindingOut] = Field(description="No active vendor covers these categories/city")
+
+
+class ApproveIn(BaseModel):
+    approved_by: str
+
+
+class RejectIn(BaseModel):
+    rejected_by: str
+    reason: Optional[str] = None
+
+
+class QuoteLineIn(BaseModel):
+    line_id: int
+    unit_price: Optional[float] = Field(None, ge=0)
+    available: bool = True
+    note: Optional[str] = None
+
+
+class QuoteIn(BaseModel):
+    lines: list[QuoteLineIn]
+    eta: Optional[str] = Field(None, examples=["2026-12-10"])
+    note: Optional[str] = None
+
+
+class StatusUpdateIn(BaseModel):
+    status: PRStatus = Field(..., description="confirmed | dispatched | delivered | installed")
+    carrier: Optional[str] = None
+    tracking_number: Optional[str] = None
+    tracking_url: Optional[str] = None
+    eta: Optional[str] = None
+    note: Optional[str] = None
+    actor: str = "team"
+
+
+class StoreWebhookIn(BaseModel):
+    external_order_id: str
+    status: str
+    carrier: Optional[str] = None
+    tracking_number: Optional[str] = None
+    tracking_url: Optional[str] = None
+    eta: Optional[str] = None
+    note: Optional[str] = None
+
+
+# ---------------------------------------------------------------- overview
+
+class ReadinessOut(BaseModel):
+    property: PropertyOut
+    stage: PropertyStage
+    last_inspection_id: Optional[int]
+    open_findings: int
+    findings_by_status: dict[str, int]
+    purchase_requests_by_status: dict[str, int]
+    estimate_outstanding: float
+    currency: str

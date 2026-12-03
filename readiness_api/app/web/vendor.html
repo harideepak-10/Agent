@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>Purchase request</title>
+<style>
+  :root { --ink:#12302F; --soft:#5A706E; --line:#D5E0DD; --bg:#EEF3F1; --teal:#0F6B66; --tint:#DCEDEA; --warn:#B3261E; --warn-t:#FBE9E7; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  header { background:var(--ink); color:#fff; padding:14px 18px; }
+  header strong { display:block; font-size:1.1rem; }
+  main { max-width:720px; margin:0 auto; padding:16px; }
+  section { background:#fff; border-radius:14px; padding:18px; margin-bottom:14px; }
+  h2 { font-size:1.05rem; margin:0 0 12px; }
+  .muted { color:var(--soft); font-size:.9rem; }
+  .status { display:inline-block; font-weight:700; font-size:.85rem; padding:3px 10px; border-radius:99px; background:var(--tint); color:var(--teal); }
+  .line { display:grid; grid-template-columns:1fr 130px 120px; gap:10px; align-items:center; padding:10px 0; border-bottom:1px dashed var(--line); }
+  .line:last-child { border-bottom:0; }
+  input, select, textarea { font:inherit; width:100%; padding:9px 10px; border:1.5px solid var(--line); border-radius:8px; }
+  label { display:grid; gap:4px; font-weight:600; font-size:.88rem; margin-bottom:12px; }
+  button { font:600 1rem system-ui,sans-serif; border:0; border-radius:8px; padding:12px 18px; background:var(--teal); color:#fff; cursor:pointer; width:100%; }
+  button:disabled { opacity:.5; }
+  .error { background:var(--warn-t); color:var(--warn); padding:10px 12px; border-radius:8px; margin-bottom:12px; }
+  .ok-box { background:var(--tint); padding:12px; border-radius:8px; margin-bottom:12px; }
+  .total { display:flex; justify-content:space-between; font-weight:700; padding-top:10px; }
+  @media (max-width:560px) { .line { grid-template-columns:1fr 1fr; } .line .name { grid-column:1/-1; } }
+</style>
+</head>
+<body>
+<header><strong id="company">Purchase request</strong><span id="number"></span></header>
+<main>
+  <div id="err" class="error" hidden></div>
+  <div id="flash" class="ok-box" hidden></div>
+
+  <section>
+    <h2>Request <span id="status" class="status"></span></h2>
+    <p><strong>Deliver to:</strong> <span id="deliver"></span></p>
+    <p id="contact" class="muted"></p>
+    <p id="needed" class="muted"></p>
+  </section>
+
+  <section id="quoteBox" hidden>
+    <h2>Your prices and availability</h2>
+    <p class="muted">Enter the price for one unit of each item, or mark it as not available.</p>
+    <form id="quoteForm">
+      <div id="lines"></div>
+      <div class="total"><span>Total</span><span id="total">0</span></div>
+      <label style="margin-top:14px">Expected delivery date<input id="eta" type="date"></label>
+      <label>Note<textarea id="note" rows="2"></textarea></label>
+      <button type="submit">Send quote</button>
+    </form>
+  </section>
+
+  <section id="itemsBox" hidden>
+    <h2>Items</h2>
+    <div id="itemList"></div>
+  </section>
+
+  <section id="statusBox" hidden>
+    <h2>Update delivery</h2>
+    <form id="statusForm">
+      <label>Status<select id="newStatus"></select></label>
+      <label>Courier / vehicle<input id="carrier" placeholder="e.g. Blue Dart, or own delivery"></label>
+      <label>Tracking number<input id="tracking"></label>
+      <label>Tracking link<input id="trackingUrl" type="url" placeholder="https://"></label>
+      <label>Note<input id="statusNote"></label>
+      <button type="submit">Save update</button>
+    </form>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+const base = location.pathname.replace(/\/$/, "");
+const LABEL = { sent: "Waiting for your quote", approved: "Waiting for your quote", quote_review: "Quote under review",
+  confirmed: "Confirmed", dispatched: "Dispatched", delivered: "Delivered", installed: "Completed",
+  cancelled: "Cancelled", rejected: "Cancelled" };
+let data = null;
+const money = (n) => { try { return new Intl.NumberFormat(undefined, { style: "currency", currency: data.currency, maximumFractionDigits: 2 }).format(n); } catch { return n; } };
+
+async function call(path, body) {
+  const r = await fetch(base + path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : (j.detail?.[0]?.msg || "Something went wrong"));
+  return j;
+}
+function flash(msg) { $("flash").textContent = msg; $("flash").hidden = false; window.scrollTo(0, 0); }
+function err(msg) { $("err").textContent = msg; $("err").hidden = !msg; if (msg) window.scrollTo(0, 0); }
+
+function render() {
+  document.title = `${data.number} · ${data.company}`;
+  $("company").textContent = data.company;
+  $("number").textContent = `${data.number} for ${data.vendor}`;
+  $("status").textContent = LABEL[data.status] || data.status;
+  $("deliver").textContent = data.deliver_to || "To be confirmed";
+  $("contact").textContent = data.site_contact?.phone ? `Site contact: ${data.site_contact.name || ""} ${data.site_contact.phone}` : "";
+  $("needed").textContent = data.needed_by ? `Needed by ${new Date(data.needed_by).toLocaleDateString()}` : "";
+
+  $("quoteBox").hidden = !data.can_quote;
+  if (data.can_quote) {
+    $("lines").innerHTML = data.lines.map((l) => `
+      <div class="line" data-id="${l.id}" data-qty="${l.qty}">
+        <div class="name"><strong>${esc(l.name)}</strong><div class="muted">${l.qty} ${esc(l.unit)}</div></div>
+        <input type="number" min="0" step="0.01" inputmode="decimal" placeholder="Price per unit" aria-label="Price per unit for ${esc(l.name)}" ${l.unit_price != null ? `value="${l.unit_price}"` : ""}>
+        <select aria-label="Availability"><option value="1">Available</option><option value="0">Not available</option></select>
+      </div>`).join("");
+    const recalc = () => {
+      let t = 0;
+      document.querySelectorAll("#lines .line").forEach((row) => {
+        const avail = row.querySelector("select").value === "1";
+        row.querySelector("input").disabled = !avail;
+        if (avail) t += Number(row.querySelector("input").value || 0) * Number(row.dataset.qty);
+      });
+      $("total").textContent = money(t);
+    };
+    document.querySelectorAll("#lines input, #lines select").forEach((el) => (el.oninput = recalc));
+    recalc();
+  }
+
+  $("itemsBox").hidden = data.can_quote;
+  $("itemList").innerHTML = data.lines.map((l) => `<div class="line"><div class="name"><strong>${esc(l.name)}</strong></div>
+    <div>${l.qty} ${esc(l.unit)}</div><div>${l.available === false ? "Not available" : l.unit_price != null ? money(l.unit_price) + " each" : ""}</div></div>`).join("")
+    + (data.quoted_total != null ? `<div class="total"><span>Total</span><span>${money(data.quoted_total)}</span></div>` : "");
+
+  const next = data.next_statuses || [];
+  $("statusBox").hidden = data.closed || !next.length || data.can_quote && !next.includes("confirmed");
+  $("newStatus").innerHTML = next.map((s) => `<option value="${s}">${LABEL[s]}</option>`).join("");
+  $("carrier").value = data.carrier || "";
+  $("tracking").value = data.tracking_number || "";
+}
+
+$("quoteForm").onsubmit = async (e) => {
+  e.preventDefault(); err("");
+  const lines = [];
+  for (const row of document.querySelectorAll("#lines .line")) {
+    const available = row.querySelector("select").value === "1";
+    const price = row.querySelector("input").value;
+    if (available && price === "") return err("Enter a price for every available item.");
+    lines.push({ line_id: Number(row.dataset.id), available, unit_price: available ? Number(price) : null });
+  }
+  try {
+    data = await call("/quote", { lines, eta: $("eta").value || null, note: $("note").value.trim() || null });
+    render();
+    flash(data.status === "confirmed" ? "Thank you. Your quote is accepted and the order is confirmed." : "Thank you. Your quote has been sent for review.");
+  } catch (x) { err(x.message); }
+};
+$("statusForm").onsubmit = async (e) => {
+  e.preventDefault(); err("");
+  try {
+    data = await call("/status", { status: $("newStatus").value, carrier: $("carrier").value.trim() || null,
+      tracking_number: $("tracking").value.trim() || null, tracking_url: $("trackingUrl").value.trim() || null,
+      note: $("statusNote").value.trim() || null });
+    render();
+    flash("Update saved. Thank you.");
+  } catch (x) { err(x.message); }
+};
+
+call("/data").then((d) => { data = d; render(); }).catch((x) => err(x.message));
+</script>
+</body>
+</html>

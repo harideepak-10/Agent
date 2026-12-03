@@ -1,0 +1,201 @@
+"""End-to-end: property → inspection → AI findings → purchase request → vendor quote → delivery → installed."""
+from app import stores
+from app.routers import inspections as insp_router
+
+VILLA = {"code": "GOA-0142", "name": "Sea Breeze", "property_type": "villa", "bedrooms": 3, "bathrooms": 2,
+         "beds": 4, "max_guests": 8, "has_kitchen": True, "self_checkin": False, "street": "12 Beach Road",
+         "city": "Goa", "postal_code": "403515", "country": "India", "site_contact_name": "Suresh",
+         "site_contact_phone": "+91 90000 00000"}
+
+
+def checklist(client, pid):
+    return {c["key"]: c for c in client.get(f"/properties/{pid}/checklist").json()}
+
+
+def full_inspection(cl, **override):
+    """Everything present except what's overridden."""
+    items = []
+    for key, c in cl.items():
+        present, damaged = override.get(key, (c["required_qty"], 0))
+        items.append({"catalog_item_id": c["catalog_item_id"], "present_qty": present, "damaged_qty": damaged})
+    return items
+
+
+def test_auth_required(client):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    with TestClient(app) as anon:
+        assert anon.get("/properties").status_code == 401
+        assert anon.get("/health").status_code == 200
+
+
+def test_property_crud_and_checklist(client):
+    r = client.post("/properties", json=VILLA)
+    assert r.status_code == 201
+    pid = r.json()["id"]
+    assert r.json()["stage"] == "awaiting_inspection"
+    assert client.post("/properties", json=VILLA).status_code == 409
+    cl = checklist(client, pid)
+    assert cl["smoke_detector"]["required_qty"] == 4      # 3 bedrooms + 1
+    assert cl["bed_linen_set"]["required_qty"] == 8       # 2 per bed
+    assert cl["towel_set"]["required_qty"] == 16          # 2 per guest
+    assert "key_lockbox" in cl                            # not self check-in
+    client.patch(f"/properties/{pid}", json={"self_checkin": True})
+    assert "key_lockbox" not in checklist(client, pid)
+
+
+def test_full_vendor_flow(client, sent):
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    vendor = client.post("/vendors", json={"name": "Goa Home Supplies", "email": "shop@example.com",
+                                           "channel": "email", "categories": ["*"], "cities": ["goa"]}).json()
+    cl = checklist(client, pid)
+    items = full_inspection(cl, co_detector=(0, 0), bed_linen_set=(6, 1), towel_set=(10, 0))
+    items.append({"name": "Bathroom mirror", "category": "Bathroom", "condition": "damaged",
+                  "present_qty": 1, "damaged_qty": 1, "needed_qty": 1, "notes": "cracked"})
+    insp = client.post(f"/properties/{pid}/inspections", json={"inspector_name": "Anu", "items": items}).json()
+    res = client.post(f"/inspections/{insp['id']}/submit").json()
+    f = {x["name"]: x for x in res["findings"]}
+    assert f["Carbon monoxide detector"]["shortfall_qty"] == 1
+    assert f["Bed linen set"]["shortfall_qty"] == 3       # 8 needed, 5 usable
+    assert f["Towel set (bath + hand)"]["shortfall_qty"] == 6
+    assert f["Bathroom mirror"]["reason"] == "damaged"
+
+    # agent drafted a request; nothing is sent before approval
+    prs = client.get("/purchase-requests", params={"property_id": pid}).json()
+    assert len(prs) == 1 and prs[0]["status"] == "pending_approval" and not sent
+    pr = prs[0]
+    assert client.get(f"/properties/{pid}/readiness").json()["stage"] == "purchasing"
+
+    pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={"approved_by": "Deepak"}).json()
+    assert pr["status"] == "sent" and sent[0][1] == "shop@example.com"
+    assert pr["vendor_link"] in sent[0][3]
+
+    # vendor opens their link and quotes within tolerance
+    token = pr["vendor_link"].rsplit("/", 1)[1]
+    view = client.get(f"/vendor/r/{token}/data").json()
+    assert view["can_quote"] and "unit_price_estimate" not in str(view)
+    est = {l["id"]: l["unit_price_estimate"] for l in pr["lines"]}
+    quote = {"lines": [{"line_id": l["id"], "unit_price": est[l["id"]] or 500} for l in view["lines"]], "eta": "2026-12-10"}
+    view = client.post(f"/vendor/r/{token}/quote", json=quote).json()
+    assert view["status"] == "confirmed"
+    assert client.get(f"/properties/{pid}/readiness").json()["stage"] == "in_transit"
+
+    client.post(f"/vendor/r/{token}/status", json={"status": "dispatched", "carrier": "Own van"})
+    view = client.post(f"/vendor/r/{token}/status", json={"status": "delivered"}).json()
+    assert view["status"] == "delivered"
+    assert client.post(f"/vendor/r/{token}/status", json={"status": "installed"}).status_code == 422
+    assert client.get(f"/properties/{pid}/readiness").json()["stage"] == "awaiting_install"
+
+    pr = client.post(f"/purchase-requests/{pr['id']}/status", json={"status": "installed", "actor": "Anu"}).json()
+    assert pr["status"] == "installed"
+    assert [e["status"] for e in pr["events"]][-1] == "installed"
+    r = client.get(f"/properties/{pid}/readiness").json()
+    assert r["stage"] == "ready" and r["open_findings"] == 0
+
+
+def test_quote_above_tolerance_needs_approval_and_unavailable_reopens(client, sent):
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    client.post("/vendors", json={"name": "Shop", "email": "s@example.com", "categories": ["*"]})
+    cl = checklist(client, pid)
+    client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True,
+               "items": full_inspection(cl, co_detector=(0, 0), first_aid_kit=(0, 0))})
+    pr = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
+    pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={"approved_by": "D"}).json()
+    co = next(l for l in pr["lines"] if l["name"].startswith("Carbon"))
+    fak = next(l for l in pr["lines"] if l["name"].startswith("First aid"))
+    pr = client.post(f"/purchase-requests/{pr['id']}/quote", json={"lines": [
+        {"line_id": co["id"], "unit_price": 9999},
+        {"line_id": fak["id"], "available": False}]}).json()
+    assert pr["status"] == "quote_review"
+    findings = {f["name"]: f["status"] for f in client.get(f"/properties/{pid}/findings").json()}
+    assert findings["First aid kit"] == "open"            # back in the pool for another vendor
+    pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={"approved_by": "D"}).json()
+    assert pr["status"] == "confirmed"
+
+
+def test_send_failure_keeps_request_approved_with_link(client):
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    client.post("/vendors", json={"name": "Shop", "email": "s@example.com", "categories": ["*"]})
+    cl = checklist(client, pid)
+    client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True,
+               "items": full_inspection(cl, kettle=(0, 0))})
+    pr = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
+    pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={"approved_by": "D"}).json()
+    assert pr["status"] == "approved"                    # SMTP not configured in tests
+    assert "send_failed" in [e["status"] for e in pr["events"]]
+
+
+def test_online_store_flow(client):
+    class FakeStore:
+        def place_order(self, reference, items, shipping):
+            self.items = items
+            return {"id": "ORD-1", "status": "confirmed", "total": 1234}
+        def get_order(self, external_id):
+            return {"status": "shipped", "carrier": "Delhivery", "tracking_number": "DL1"}
+    store = FakeStore()
+    stores.set_store(store)
+    try:
+        pid = client.post("/properties", json=VILLA).json()["id"]
+        client.post("/vendors", json={"name": "Online", "channel": "online_store", "categories": ["*"]})
+        cl = checklist(client, pid)
+        client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True,
+                   "items": full_inspection(cl, iron=(0, 0))})
+        pr = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
+        pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={"approved_by": "D"}).json()
+        assert pr["status"] == "confirmed" and pr["external_order_id"] == "ORD-1"
+        pr = client.post(f"/purchase-requests/{pr['id']}/refresh").json()
+        assert pr["status"] == "dispatched" and pr["tracking_number"] == "DL1"
+        bad = client.post("/webhooks/store", json={"external_order_id": "ORD-1", "status": "delivered"})
+        assert bad.status_code == 401
+        pr = client.post("/webhooks/store", headers={"X-Webhook-Secret": "whsec"},
+                         json={"external_order_id": "ORD-1", "status": "delivered"}).json()
+        assert pr["status"] == "delivered"
+    finally:
+        stores.set_store(None)
+
+
+def test_ai_adds_findings_from_notes(client, monkeypatch):
+    class FakeLLM:
+        def complete_json(self, system, user):
+            assert "curtain" in user.lower()
+            return {"summary": "Mostly ready; bedroom 2 curtains torn.",
+                    "extra_findings": [{"name": "Curtains (bedroom 2)", "category": "Bedroom", "qty": 2,
+                                        "detail": "torn", "estimated_unit_price": 900}]}
+    monkeypatch.setattr(insp_router, "get_llm", lambda: FakeLLM())
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    cl = checklist(client, pid)
+    res = client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": False,
+                      "general_notes": "Curtain in bedroom 2 is torn", "items": full_inspection(cl)}).json()
+    out = client.post(f"/inspections/{res['id']}/submit").json()
+    assert out["ai_used"] and out["summary"].startswith("Mostly ready")
+    ai = [f for f in out["findings"] if f["source"] == "ai"]
+    assert ai and ai[0]["shortfall_qty"] == 2
+
+
+def test_unassigned_when_no_vendor_and_no_double_ordering(client, sent):
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    cl = checklist(client, pid)
+    client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True,
+               "items": full_inspection(cl, kettle=(0, 0))})
+    assert client.get("/purchase-requests", params={"property_id": pid}).json() == []
+    assert client.get(f"/properties/{pid}/readiness").json()["stage"] == "gaps_found"
+    client.post("/vendors", json={"name": "Shop", "email": "s@example.com", "categories": ["Kitchen"]})
+    out = client.post(f"/properties/{pid}/purchase-requests/auto").json()
+    assert len(out["created"]) == 1 and out["unassigned_findings"] == []
+    # a second inspection before delivery must not order the kettle again
+    res = client.post(f"/properties/{pid}/inspections", json={"inspector_name": "B", "submit": True,
+                      "items": full_inspection(cl, kettle=(0, 0))}).json()
+    insp = client.get(f"/inspections/{res['id']}").json()
+    assert insp["status"] == "analyzed"
+    open_f = client.get(f"/properties/{pid}/findings", params={"status": "open"}).json()
+    assert open_f == []
+
+
+def test_photo_upload(client):
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    insp = client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A"}).json()
+    r = client.post(f"/inspections/{insp['id']}/photos", files={"file": ("a.png", b"\x89PNG....", "image/png")},
+                    data={"caption": "kitchen"})
+    assert r.status_code == 201 and r.json()["url"].startswith("https://api.example.com/media/")
+    assert client.post(f"/inspections/{insp['id']}/photos",
+                       files={"file": ("a.txt", b"hi", "text/plain")}).status_code == 415

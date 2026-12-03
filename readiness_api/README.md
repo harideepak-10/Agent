@@ -1,0 +1,121 @@
+# Property Readiness API
+
+Backend for getting short-term-rental properties guest-ready.
+
+```
+Property (API fields)
+   │
+   ▼
+Inspection  ── inspector records what's there / damaged / missing (API or /inspect form, with photos)
+   │
+   ▼
+Analysis    ── checklist rules (beds, guests, bedrooms…) + AI reads the inspector's notes
+   │            → findings: what to buy and how many
+   ▼
+Purchase request ── grouped by the best vendor for each category ── waits for team approval
+   │
+   ├─ vendor (email / WhatsApp) → vendor opens private link → quotes prices & availability
+   │      └─ within tolerance → confirmed · above → back to the team for approval
+   └─ online store → order placed through the store API
+   │
+   ▼
+Tracking    ── confirmed → dispatched → delivered → installed (vendor link, store API/webhook, or team)
+   │
+   ▼
+Property stage = ready
+```
+
+Nothing is bought without a person approving the purchase request.
+
+## Property stages
+
+| Stage | Meaning |
+|---|---|
+| `awaiting_inspection` | No inspection analysed yet |
+| `gaps_found` | Items needed that aren't on a purchase request yet (e.g. no vendor covers them) |
+| `purchasing` | Requests waiting for approval, vendor quote or quote review |
+| `in_transit` | Confirmed / dispatched |
+| `awaiting_install` | Delivered, not yet installed |
+| `ready` | Inspected and nothing outstanding |
+
+## API overview
+
+All endpoints need `X-API-Key` except `/health`, `/inspect` (asks for the key), vendor links and the store webhook.
+
+| Area | Endpoints |
+|---|---|
+| Properties | `POST /properties` · `GET /properties` · `GET/PATCH/DELETE /properties/{id}` · `GET /properties/{id}/checklist` · `GET /properties/{id}/readiness` |
+| Catalog | `GET/POST /catalog` · `PATCH/DELETE /catalog/{id}` — what every property needs and how many (per bed, per guest…) |
+| Inspections | `POST /properties/{id}/inspections` · `GET /properties/{id}/inspections` · `GET /inspections/{id}` · `POST /inspections/{id}/items` · `PUT /inspections/{id}/items/{item}` · `POST /inspections/{id}/photos` · `POST /inspections/{id}/submit` · `POST /inspections/{id}/reanalyse` |
+| Findings | `GET/POST /properties/{id}/findings` · `PATCH /findings/{id}` (dismiss / adjust) |
+| Vendors | `GET/POST /vendors` · `GET/PATCH/DELETE /vendors/{id}` |
+| Purchasing | `GET /purchase-requests` · `POST /properties/{id}/purchase-requests` · `POST /properties/{id}/purchase-requests/auto` · `GET /purchase-requests/{id}` · `POST …/approve` · `…/reject` · `…/cancel` · `…/resend` · `…/quote` · `…/status` · `…/refresh` |
+| Vendor link | `GET /vendor/r/{token}` (page) · `GET …/data` · `POST …/quote` · `POST …/status` |
+| Webhook | `POST /webhooks/store` (header `X-Webhook-Secret`) |
+
+Full interactive docs: `/docs`.
+
+### Example
+
+```bash
+KEY=your-key; API=http://localhost:8010
+curl -X POST $API/properties -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{
+  "code":"GOA-0142","name":"Sea Breeze","bedrooms":3,"bathrooms":2,"beds":4,"max_guests":8,
+  "has_kitchen":true,"self_checkin":false,"street":"12 Beach Road","city":"Goa","country":"India",
+  "site_contact_name":"Suresh","site_contact_phone":"+91 90000 00000"}'
+
+curl -X POST $API/vendors -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{
+  "name":"Goa Home Supplies","email":"orders@shop.example","whatsapp":"+919800000000",
+  "channel":"email_and_whatsapp","categories":["*"],"cities":["Goa"]}'
+
+curl -X POST $API/properties/1/inspections -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{
+  "inspector_name":"Anu","submit":true,"general_notes":"Curtains in bedroom 2 are torn",
+  "items":[{"catalog_item_id":1,"present_qty":2},{"catalog_item_id":6,"present_qty":6,"damaged_qty":1},
+           {"name":"Bathroom mirror","category":"Bathroom","condition":"damaged","present_qty":1,"damaged_qty":1}]}'
+
+curl "$API/purchase-requests?property_id=1&status=pending_approval" -H "X-API-Key: $KEY"
+curl -X POST $API/purchase-requests/1/approve -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{"approved_by":"Deepak"}'
+```
+
+## Buying channels
+
+**Vendor by email / WhatsApp** — set the SMTP and/or WhatsApp variables. The vendor gets the item list and a private
+link where they enter prices, availability and later dispatch/delivery. If sending fails, the request stays `approved`
+and its events include the link so you can share it by hand; fix the settings and call `/resend`.
+WhatsApp: the first message to a vendor must use an approved template (`WHATSAPP_TEMPLATE`, body params: vendor
+name, request number, link).
+
+**Online store** — set `STORE_API_BASE` / `STORE_API_KEY` and give a vendor `"channel": "online_store"`.
+`app/stores/__init__.py` documents the two calls the connector makes (create order, get order). Adapt
+`RestStore` for your store's real API. Stores can push updates to `/webhooks/store`.
+
+## AI
+
+With `ANTHROPIC_API_KEY` (or Groq) set, the analysis also reads inspector notes and adds items the checklist
+doesn't cover (e.g. "torn curtain") plus a short summary. Without a key the checklist rules still work.
+
+## Run locally
+
+```bash
+python -m venv venv
+venv\Scripts\activate            # Windows
+pip install -r requirements.txt
+copy .env.example .env           # edit it
+uvicorn app.main:app --reload --port 8010
+```
+
+- API docs: http://localhost:8010/docs
+- Inspection form: http://localhost:8010/inspect
+
+## Tests
+
+```bash
+pytest -q
+```
+
+## Production notes
+
+- Use Postgres (`DATABASE_URL`). Tables are created on start-up; add Alembic before changing columns later.
+- Set `API_KEYS` (long random values). With it empty the API is open.
+- Photos are stored in `UPLOAD_DIR`; on Render's free plan that disk resets on deploy. Use a Render disk or S3.
+- Catalog prices are estimates. Update them with `PATCH /catalog/{id}` to match your suppliers.

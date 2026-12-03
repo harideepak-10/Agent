@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Property inspection</title>
+<style>
+  :root { --ink:#12302F; --soft:#5A706E; --line:#D5E0DD; --bg:#EEF3F1; --teal:#0F6B66; --tint:#DCEDEA; --warn:#B3261E; --warn-t:#FBE9E7; --amber:#FBF1DC; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  header { background:var(--ink); color:#fff; padding:14px 18px; font-weight:700; font-size:1.05rem; }
+  main { max-width:760px; margin:0 auto; padding:16px; }
+  section { background:#fff; border-radius:14px; padding:18px; margin-bottom:14px; }
+  h2 { font-size:1.05rem; margin:0 0 12px; }
+  label { display:grid; gap:4px; font-weight:600; font-size:.9rem; margin-bottom:12px; }
+  input, select, textarea { font:inherit; width:100%; padding:10px 12px; border:1.5px solid var(--line); border-radius:8px; background:#fff; color:var(--ink); }
+  input:focus, select:focus, textarea:focus { outline:3px solid var(--tint); border-color:var(--teal); }
+  button { font:600 1rem system-ui,sans-serif; border:0; border-radius:8px; padding:12px 18px; background:var(--teal); color:#fff; cursor:pointer; }
+  button.ghost { background:#fff; color:var(--teal); border:1.5px solid var(--teal); }
+  button:disabled { opacity:.5; }
+  .muted { color:var(--soft); font-size:.88rem; }
+  .cat { font-size:.8rem; font-weight:700; color:var(--soft); margin:18px 0 6px; }
+  .item { border:1.5px solid var(--line); border-radius:10px; padding:12px; margin-bottom:8px; }
+  .item.unchecked { border-style:dashed; }
+  .item.short { border-color:#E7B656; background:var(--amber); }
+  .item.ok { border-color:var(--teal); }
+  .item-top { display:flex; justify-content:space-between; gap:8px; align-items:baseline; }
+  .item-name { font-weight:600; }
+  .need { font-size:.82rem; color:var(--soft); white-space:nowrap; }
+  .counts { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:8px; }
+  .counts label { margin:0; font-size:.8rem; font-weight:500; color:var(--soft); }
+  .counts input { padding:8px 10px; }
+  .note-toggle { background:none; color:var(--teal); padding:6px 0 0; font-size:.85rem; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; }
+  .row > * { flex:1; }
+  .extra { display:grid; grid-template-columns:2fr 1fr 1fr auto; gap:8px; align-items:end; margin-bottom:8px; }
+  .extra button { padding:10px 12px; background:var(--warn-t); color:var(--warn); }
+  .finding { display:flex; justify-content:space-between; gap:10px; padding:10px 0; border-bottom:1px dashed var(--line); }
+  .badge { align-self:flex-start; line-height:1.4; font-size:.75rem; font-weight:700; padding:2px 8px; border-radius:99px; background:var(--tint); color:var(--teal); white-space:nowrap; }
+  .badge.ai { background:#E2E9FB; color:#23408E; }
+  .error { background:var(--warn-t); color:var(--warn); padding:10px 12px; border-radius:8px; margin-bottom:12px; }
+  .ok-box { background:var(--tint); padding:12px; border-radius:8px; }
+  .sticky { position:sticky; bottom:0; background:var(--bg); padding:12px 0; }
+  .sticky button { width:100%; }
+  @media (max-width:560px) { .extra { grid-template-columns:1fr 1fr; } }
+</style>
+</head>
+<body>
+<header>Property inspection</header>
+<main>
+  <div id="err" class="error" hidden></div>
+
+  <section id="keyBox" hidden>
+    <h2>Access key</h2>
+    <label>Enter the key your team gave you<input id="apiKey" type="password" autocomplete="off" /></label>
+    <button id="saveKey" type="button">Continue</button>
+  </section>
+
+  <form id="form" hidden>
+    <section>
+      <h2>Property</h2>
+      <label>Property<select id="property" required><option value="">Choose a property</option></select></label>
+      <label>Your name<input id="inspector" required autocomplete="name" /></label>
+      <p id="propInfo" class="muted"></p>
+    </section>
+
+    <section id="checklistBox" hidden>
+      <h2>Checklist</h2>
+      <p class="muted">For each item, count how many are there and how many are damaged. Leave it blank only if you didn't check.</p>
+      <div id="checklist"></div>
+    </section>
+
+    <section id="extraBox" hidden>
+      <h2>Anything else broken or missing?</h2>
+      <p class="muted">Things not on the checklist, e.g. a cracked mirror or a torn curtain.</p>
+      <div id="extras"></div>
+      <button type="button" class="ghost" id="addExtra">Add an item</button>
+    </section>
+
+    <section id="notesBox" hidden>
+      <h2>Notes and photos</h2>
+      <label>General notes<textarea id="notes" rows="4" placeholder="Anything the team should know. The AI reads this to spot other things to buy."></textarea></label>
+      <label>Photos<input id="photos" type="file" accept="image/*" multiple capture="environment" /></label>
+    </section>
+
+    <div class="sticky" id="submitBar" hidden><button id="submitBtn" type="submit">Submit inspection</button></div>
+  </form>
+
+  <section id="result" hidden>
+    <h2>Inspection submitted</h2>
+    <div id="summary" class="ok-box"></div>
+    <h2 style="margin-top:18px">Needs buying</h2>
+    <div id="findings"></div>
+    <p class="muted" id="next"></p>
+    <button type="button" class="ghost" onclick="location.reload()">Start another inspection</button>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+let key = "";
+try { key = localStorage.getItem("inspectKey") || ""; } catch {}
+let checklist = [];
+
+async function api(path, opts = {}) {
+  const headers = opts.body instanceof FormData ? {} : { "Content-Type": "application/json" };
+  if (key) headers["X-API-Key"] = key;
+  const r = await fetch(path, { ...opts, headers: { ...headers, ...(opts.headers || {}) } });
+  const body = await r.json().catch(() => ({}));
+  if (r.status === 401) { showKey(); throw new Error("Your access key wasn't accepted."); }
+  if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : (body.detail?.[0]?.msg || `Request failed (${r.status})`));
+  return body;
+}
+function showError(msg) { $("err").textContent = msg; $("err").hidden = !msg; if (msg) window.scrollTo(0, 0); }
+function showKey() { $("keyBox").hidden = false; $("form").hidden = true; }
+
+$("saveKey").onclick = async () => {
+  key = $("apiKey").value.trim();
+  try { localStorage.setItem("inspectKey", key); } catch {}
+  $("keyBox").hidden = true;
+  await start();
+};
+
+async function start() {
+  showError("");
+  try {
+    const props = await api("/properties?limit=200");
+    $("property").innerHTML = `<option value="">Choose a property</option>` +
+      props.map((p) => `<option value="${p.id}">${esc(p.code)} · ${esc(p.name)}${p.city ? " · " + esc(p.city) : ""}</option>`).join("");
+    $("form").hidden = false;
+    try { $("inspector").value = localStorage.getItem("inspectorName") || ""; } catch {}
+  } catch (e) { showError(e.message); }
+}
+
+$("property").onchange = async () => {
+  const id = $("property").value;
+  for (const b of ["checklistBox", "extraBox", "notesBox", "submitBar"]) $(b).hidden = !id;
+  if (!id) return;
+  try {
+    const [p, list] = await Promise.all([api(`/properties/${id}`), api(`/properties/${id}/checklist`)]);
+    $("propInfo").textContent = `${p.bedrooms} bedrooms · ${p.beds} beds · ${p.bathrooms} bathrooms · up to ${p.max_guests} guests. ${p.address || ""}`;
+    checklist = list;
+    renderChecklist();
+  } catch (e) { showError(e.message); }
+};
+
+function renderChecklist() {
+  let html = "", cat = null;
+  for (const it of checklist) {
+    if (it.category !== cat) { cat = it.category; html += `<div class="cat">${esc(cat)}</div>`; }
+    html += `<div class="item unchecked" data-id="${it.catalog_item_id}">
+      <div class="item-top"><span class="item-name">${esc(it.name)}</span><span class="need">needs ${it.required_qty} ${esc(it.unit)}</span></div>
+      <div class="counts">
+        <label>How many are there<input type="number" inputmode="decimal" min="0" step="1" data-f="present"></label>
+        <label>How many damaged<input type="number" inputmode="decimal" min="0" step="1" data-f="damaged" value="0"></label>
+      </div>
+      <button type="button" class="note-toggle">Add a note</button>
+      <textarea data-f="notes" rows="2" hidden placeholder="e.g. one is cracked, batteries dead"></textarea>
+    </div>`;
+  }
+  $("checklist").innerHTML = html;
+  document.querySelectorAll(".item").forEach((el) => {
+    const need = checklist.find((c) => String(c.catalog_item_id) === el.dataset.id).required_qty;
+    const update = () => {
+      const p = el.querySelector("[data-f=present]").value;
+      const d = Number(el.querySelector("[data-f=damaged]").value || 0);
+      el.className = "item " + (p === "" ? "unchecked" : (Number(p) - d >= need ? "ok" : "short"));
+    };
+    el.querySelectorAll("input").forEach((i) => (i.oninput = update));
+    el.querySelector(".note-toggle").onclick = (e) => { const t = el.querySelector("textarea"); t.hidden = false; t.focus(); e.target.hidden = true; };
+  });
+}
+
+$("addExtra").onclick = () => {
+  const row = document.createElement("div");
+  row.className = "extra";
+  row.innerHTML = `<label>Item<input data-f="name" placeholder="e.g. Bathroom mirror"></label>
+    <label>Problem<select data-f="condition"><option value="damaged">Damaged</option><option value="missing">Missing</option></select></label>
+    <label>Qty<input data-f="qty" type="number" min="1" value="1"></label>
+    <button type="button" aria-label="Remove">✕</button>
+    <label style="grid-column:1/-1">Note<input data-f="notes" placeholder="Where / what's wrong"></label>`;
+  row.querySelector("button").onclick = () => row.remove();
+  $("extras").appendChild(row);
+  row.querySelector("input").focus();
+};
+
+$("form").onsubmit = async (e) => {
+  e.preventDefault();
+  showError("");
+  const items = [];
+  const unchecked = [];
+  for (const el of document.querySelectorAll(".item")) {
+    const present = el.querySelector("[data-f=present]").value;
+    const name = el.querySelector(".item-name").textContent;
+    if (present === "") { unchecked.push(name); continue; }
+    const damaged = Number(el.querySelector("[data-f=damaged]").value || 0);
+    if (damaged > Number(present)) return showError(`${name}: damaged can't be more than the number there.`);
+    items.push({ catalog_item_id: Number(el.dataset.id), present_qty: Number(present), damaged_qty: damaged,
+                 notes: el.querySelector("[data-f=notes]").value.trim() || null });
+  }
+  if (unchecked.length && !confirm(`${unchecked.length} item(s) weren't checked and will count as missing:\n\n${unchecked.join(", ")}\n\nSubmit anyway?`)) return;
+  for (const row of document.querySelectorAll(".extra")) {
+    const name = row.querySelector("[data-f=name]").value.trim();
+    if (!name) continue;
+    const condition = row.querySelector("[data-f=condition]").value;
+    const qty = Number(row.querySelector("[data-f=qty]").value || 1);
+    items.push({ name, condition, present_qty: condition === "damaged" ? qty : 0, damaged_qty: condition === "damaged" ? qty : 0,
+                 needed_qty: qty, notes: row.querySelector("[data-f=notes]").value.trim() || null });
+  }
+  const inspector = $("inspector").value.trim();
+  try { localStorage.setItem("inspectorName", inspector); } catch {}
+  $("submitBtn").disabled = true;
+  $("submitBtn").textContent = "Submitting…";
+  try {
+    const pid = $("property").value;
+    const insp = await api(`/properties/${pid}/inspections`, { method: "POST", body: JSON.stringify({
+      inspector_name: inspector, general_notes: $("notes").value.trim() || null, items, submit: false }) });
+    for (const file of $("photos").files) {
+      const fd = new FormData(); fd.append("file", file);
+      await api(`/inspections/${insp.id}/photos`, { method: "POST", body: fd });
+    }
+    const res = await api(`/inspections/${insp.id}/submit`, { method: "POST" });
+    showResult(res, pid);
+  } catch (err) {
+    showError(err.message);
+    $("submitBtn").disabled = false;
+    $("submitBtn").textContent = "Submit inspection";
+  }
+};
+
+async function showResult(res, pid) {
+  $("form").hidden = true;
+  $("result").hidden = false;
+  $("summary").textContent = res.summary || "";
+  $("findings").innerHTML = res.findings.length ? res.findings.map((f) => `
+    <div class="finding"><div><strong>${esc(f.name)}</strong> × ${f.shortfall_qty}<div class="muted">${esc(f.detail || f.reason.replace("_", " "))}</div></div>
+    <span class="badge ${f.source === "ai" ? "ai" : ""}">${f.source === "ai" ? "Spotted by AI" : esc(f.reason)}</span></div>`).join("")
+    : `<p class="muted">Nothing needs buying.</p>`;
+  try {
+    const prs = await api(`/purchase-requests?property_id=${pid}&status=pending_approval`);
+    $("next").textContent = prs.length ? `${prs.length} purchase request(s) are waiting for approval by the team.` : "";
+  } catch {}
+  window.scrollTo(0, 0);
+}
+
+(async () => {
+  try {
+    const h = await fetch("/health").then((r) => r.json());
+    if (h.auth && !key) return showKey();
+  } catch {}
+  start();
+})();
+</script>
+</body>
+</html>

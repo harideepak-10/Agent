@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+from collections import Counter
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from ..catalog import required_qty
+from ..config import settings
+from ..db import get_db
+from ..deps import get_property, require_api_key
+from ..models import CatalogItem, Finding, FindingStatus, Inspection, Property, PropertyStage, PurchaseRequest
+from ..schemas import ChecklistLine, PropertyCreate, PropertyOut, PropertyUpdate, ReadinessOut
+from ..services import stage
+
+router = APIRouter(prefix="/properties", tags=["Properties"], dependencies=[Depends(require_api_key)])
+
+
+@router.post("", response_model=PropertyOut, status_code=201)
+def create_property(body: PropertyCreate, db: Session = Depends(get_db)):
+    prop = Property(**body.model_dump(exclude_none=True))
+    db.add(prop)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, f"A property with code {body.code} already exists")
+    return prop
+
+
+@router.get("", response_model=list[PropertyOut])
+def list_properties(stage_: Optional[PropertyStage] = Query(None, alias="stage"), city: Optional[str] = None,
+                    q: Optional[str] = Query(None, description="Search code or name"),
+                    limit: int = Query(50, le=200), offset: int = 0, db: Session = Depends(get_db)):
+    stmt = select(Property).order_by(Property.updated_at.desc())
+    if stage_:
+        stmt = stmt.where(Property.stage == stage_)
+    if city:
+        stmt = stmt.where(Property.city.ilike(city))
+    if q:
+        stmt = stmt.where(Property.code.ilike(f"%{q}%") | Property.name.ilike(f"%{q}%"))
+    return db.scalars(stmt.limit(limit).offset(offset)).all()
+
+
+@router.get("/{property_id}", response_model=PropertyOut)
+def read_property(prop: Property = Depends(get_property)):
+    return prop
+
+
+@router.patch("/{property_id}", response_model=PropertyOut)
+def update_property(body: PropertyUpdate, prop: Property = Depends(get_property), db: Session = Depends(get_db)):
+    for k, v in body.model_dump(exclude_unset=True).items():
+        setattr(prop, k, v)
+    db.commit()
+    return prop
+
+
+@router.delete("/{property_id}", status_code=204)
+def delete_property(prop: Property = Depends(get_property), db: Session = Depends(get_db)):
+    db.delete(prop)
+    db.commit()
+
+
+@router.get("/{property_id}/checklist", response_model=list[ChecklistLine],
+            summary="What this property must have (from the catalog and its size)")
+def property_checklist(prop: Property = Depends(get_property), db: Session = Depends(get_db)):
+    out = []
+    for item in db.scalars(select(CatalogItem).where(CatalogItem.active.is_(True)).order_by(CatalogItem.category, CatalogItem.name)):
+        need = required_qty(item, prop)
+        if need > 0:
+            out.append(ChecklistLine(catalog_item_id=item.id, key=item.key, name=item.name, category=item.category,
+                                     unit=item.unit, required_qty=need))
+    return out
+
+
+@router.get("/{property_id}/readiness", response_model=ReadinessOut, summary="Stage and progress at a glance")
+def readiness(prop: Property = Depends(get_property), db: Session = Depends(get_db)):
+    stage.recompute(db, prop)
+    db.commit()
+    findings = db.scalars(select(Finding).where(Finding.property_id == prop.id)).all()
+    prs = db.scalars(select(PurchaseRequest).where(PurchaseRequest.property_id == prop.id)).all()
+    last = db.scalar(select(Inspection.id).where(Inspection.property_id == prop.id)
+                     .order_by(Inspection.inspected_at.desc()).limit(1))
+    outstanding = sum(f.shortfall_qty * f.unit_price_estimate for f in findings
+                      if f.status in (FindingStatus.open, FindingStatus.requested))
+    return ReadinessOut(
+        property=PropertyOut.model_validate(prop), stage=prop.stage, last_inspection_id=last,
+        open_findings=sum(1 for f in findings if f.status == FindingStatus.open),
+        findings_by_status=dict(Counter(f.status.value for f in findings)),
+        purchase_requests_by_status=dict(Counter(p.status.value for p in prs)),
+        estimate_outstanding=round(outstanding, 2), currency=settings.currency,
+    )
