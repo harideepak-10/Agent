@@ -184,3 +184,8 @@ details.events li { margin-bottom: 4px; }
 .sticky-bar { position: sticky; bottom: 0; background: var(--mist); padding: 12px 0; display: flex; justify-content: flex-end; gap: 10px; }
 @media (max-width: 700px) { .insp-counts { grid-template-columns: 1fr 1fr; } .insp-counts label:last-child { grid-column: 1 / -1; } .extra-row { grid-template-columns: 1fr 1fr; } }
 .spinner { padding: 40px; text-align: center; color: var(--soft); }
+
+/* approval dialog line items */
+.approve-lines { font-size: .9rem; background: var(--mist); border-radius: 10px; padding: 10px 14px; }
+.approve-lines div { display: flex; justify-content: space-between; gap: 16px; padding: 3px 0; }
+.approve-lines .total { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 8px; font-weight: 700; }
