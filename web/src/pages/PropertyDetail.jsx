@@ -5,6 +5,8 @@ import {
   day, Field, FindingChip, formToObject, Loading, Modal, money, qty, STAGE_NOTE, StageRoute, useLoad, useModal, useToast, words,
 } from "../ui";
 import Comparison, { groupRequests } from "./Comparison";
+import { useState } from "react";
+import ProductInput from "../ProductInput";
 import PrCard from "./PrCard";
 import PropertyFields, { PROPERTY_NUMBERS } from "./PropertyFields";
 
@@ -79,16 +81,12 @@ export default function PropertyDetail() {
 
   const addFinding = () => open((close) => (
     <Modal title="Add an item to buy" ok="Add item" onClose={close} onSubmit={async (fd) => {
-      await post(`/properties/${id}/findings`, formToObject(fd, { numbers: ["shortfall_qty", "unit_price_estimate"] }));
+      const o = formToObject(fd, { numbers: ["shortfall_qty", "unit_price_estimate", "catalog_item_id"] });
+      if (!(o.unit_price_estimate > 0)) throw new Error("Price must be above 0");
+      await post(`/properties/${id}/findings`, o);
       toast("Item added"); reload();
     }}>
-      <div className="grid">
-        <Field name="name" label="Item" required wide />
-        <Field name="category" label="Category" value="General" required />
-        <Field name="shortfall_qty" label="Quantity" type="number" min={1} value={1} required />
-        <Field name="unit_price_estimate" label="Price each" type="number" min={0.01} step="0.01" required />
-        <Field name="detail" label="Why" type="textarea" wide />
-      </div>
+      <AddItemFields />
     </Modal>
   ));
 
@@ -194,5 +192,31 @@ export default function PropertyDetail() {
       )}
       {modal}
     </>
+  );
+}
+
+/** Item name with catalog suggestions; picking a product fills its category and price. */
+function AddItemFields() {
+  const [name, setName] = useState("");
+  const [product, setProduct] = useState(null);
+  const [category, setCategory] = useState("General");
+  const [price, setPrice] = useState("");
+  const onPick = (c) => {
+    setProduct(c);
+    if (c) { setCategory(c.category); setPrice(String(c.unit_price_estimate)); }
+  };
+  return (
+    <div className="grid">
+      <label className="field wide">Item
+        <ProductInput name="name" value={name} onChange={setName} onPick={onPick} required autoFocus placeholder="Start typing, e.g. kettle" />
+        {!product && name.trim() && <span className="muted">Not in the catalog. Enter its price below.</span>}
+      </label>
+      <input type="hidden" name="catalog_item_id" value={product?.id ?? ""} />
+      <label className="field">Category<input name="category" value={category} onChange={(e) => setCategory(e.target.value)} required /></label>
+      <Field name="shortfall_qty" label="Quantity" type="number" min={1} value={1} required />
+      <label className="field">Price each<input name="unit_price_estimate" type="number" min="0.01" step="0.01" required value={price}
+        onChange={(e) => setPrice(e.target.value)} />{product && Number(price) === product.unit_price_estimate && <span className="price-hint">Catalog price</span>}</label>
+      <Field name="detail" label="Why" type="textarea" wide />
+    </div>
   );
 }

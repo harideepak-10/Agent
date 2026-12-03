@@ -333,8 +333,10 @@ class QuoteIn(BaseModel):
 
 
 class AcceptIn(BaseModel):
-    line_ids: list[int] = Field(default_factory=list, description="Lines the vendor can supply at the catalog price; "
-                                "the others are declined. Empty = can't supply anything.")
+    line_ids: list[int] = Field(default_factory=list, description="Lines the vendor can supply; the others are declined. "
+                                "Empty = can't supply anything.")
+    prices: dict[int, float] = Field(default_factory=dict, description="Optional: the vendor's own price for one unit, "
+                                     "by line id. Lines without one use the catalog price.")
     eta: Optional[str] = Field(None, examples=["2026-12-10"])
     note: Optional[str] = None
 

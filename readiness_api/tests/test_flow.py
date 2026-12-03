@@ -58,7 +58,7 @@ def test_full_vendor_flow(client, sent):
     assert f["Towel set (bath + hand)"]["shortfall_qty"] == 6
     assert f["Bathroom mirror"]["reason"] == "damaged"
 
-    # the mirror has no catalog price, so it waits for the team to set one (dismissed here)
+    # the mirror isn't in the catalog, so it has no price and waits for the team to set one (dismissed here)
     assert f["Bathroom mirror"]["status"] == "open"
     client.patch(f"/findings/{f['Bathroom mirror']['id']}", json={"status": "dismissed"})
 
@@ -77,7 +77,11 @@ def test_full_vendor_flow(client, sent):
     view = client.get(f"/vendor/r/{token}/data").json()
     assert view["can_accept"] and view["open_total"] == pr["estimate_total"]
     view = client.post(f"/vendor/r/{token}/accept", json={"line_ids": [l["id"] for l in view["lines"]], "eta": "2026-12-10"}).json()
-    assert view["status"] == "confirmed" and view["quoted_total"] == pr["estimate_total"]
+    assert view["status"] == "quote_review" and view["quoted_total"] == pr["estimate_total"]
+    # vendor can't dispatch until the team confirms
+    assert client.post(f"/vendor/r/{token}/status", json={"status": "dispatched"}).status_code == 409
+    pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={}).json()
+    assert pr["status"] == "confirmed" and sent[-1][2].startswith("Order confirmed")
     assert client.get(f"/properties/{pid}/readiness").json()["stage"] == "in_transit"
 
     client.post(f"/vendor/r/{token}/status", json={"status": "dispatched", "carrier": "Own van"})
@@ -102,8 +106,11 @@ def test_team_records_acceptance_and_declined_item_reopens(client, sent):
     pr = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
     pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={"approved_by": "D"}).json()
     co = next(l for l in pr["lines"] if l["name"].startswith("Carbon"))
-    pr = client.post(f"/purchase-requests/{pr['id']}/accept", json={"line_ids": [co["id"]]}).json()
-    assert pr["status"] == "confirmed" and pr["quoted_total"] == co["qty"] * co["unit_price_estimate"]
+    pr = client.post(f"/purchase-requests/{pr['id']}/accept", json={"line_ids": [co["id"]], "prices": {str(co["id"]): 2500}}).json()
+    assert pr["status"] == "quote_review" and pr["quoted_total"] == co["qty"] * 2500          # vendor's own price
+    assert client.post(f"/purchase-requests/{pr['id']}/accept", json={"line_ids": [], "prices": {}}).status_code == 409
+    pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={}).json()
+    assert pr["status"] == "confirmed"
     findings = {f["name"]: f["status"] for f in client.get(f"/properties/{pid}/findings").json()}
     assert findings["First aid kit"] == "open" and findings["Carbon monoxide detector"] == "ordered"
 

@@ -61,16 +61,18 @@ export default function Comparison({ prs, onChange }) {
     if (r.state === "to_buy") return <span className="chip bad">Buy online</span>;
     if (r.state === "bought") return <span className="chip move">{r.source.replace(" (online)", "")} · bought</span>;
     if (r.state === "ordered") return <span className="chip ok">{r.source}</span>;
+    if (r.state === "accepted") return <span className="chip wait">{r.source} accepted{r.price !== r.estimate ? ` at ${money(r.price, cur)}` : ""}. Confirm it</span>;
     if (r.state === "waiting") return <span className="chip wait">Waiting for a vendor{r.declined_by.length ? ` (${r.declined_by.join(", ")} can't)` : ""}</span>;
     return <span className="chip bad">Nobody had it. Back on the list</span>;
   };
 
   const status = pending.length ? <span className="chip wait">Waiting for approval</span>
+    : plan.rows.some((r) => r.state === "accepted") ? <span className="chip wait">Confirm vendor orders</span>
     : plan.rows.every((r) => ["ordered", "bought"].includes(r.state)) ? <span className="chip done">All ordered</span>
     : <span className="chip">In progress</span>;
 
   return (
-    <article className={`pr plan ${pending.length || onlinePr?.status === "approved" ? "attention" : ""}`}>
+    <article className={`pr plan ${pending.length || onlinePr?.status === "approved" || vendorPrs.some((p) => p.status === "quote_review") ? "attention" : ""}`}>
       <div className="pr-head">
         <div>
           <h3>Buying plan · {plan.rows.length} item{plan.rows.length === 1 ? "" : "s"}</h3>
@@ -111,13 +113,14 @@ export default function Comparison({ prs, onChange }) {
       {onlinePr && onlinePr.status !== "pending_approval" && (
         <div style={{ marginTop: 14 }}><h3 style={{ marginBottom: 8 }}>Buy online</h3><PrCard pr={onlinePr} onChange={refresh} inGroup /></div>
       )}
-      {vendorPrs.filter((p) => ["confirmed", "dispatched", "delivered", "installed"].includes(p.status)).map((p) => (
-        <div key={p.id} style={{ marginTop: 14 }}><h3 style={{ marginBottom: 8 }}>Order with {p.vendor_name}</h3><PrCard pr={p} onChange={refresh} inGroup /></div>
+      {vendorPrs.filter((p) => ["quote_review", "confirmed", "dispatched", "delivered", "installed"].includes(p.status)).map((p) => (
+        <div key={p.id} style={{ marginTop: 14 }}><h3 style={{ marginBottom: 8 }}>{p.status === "quote_review" ? `${p.vendor_name} accepted. Confirm the order` : `Order with ${p.vendor_name}`}</h3>
+          <PrCard pr={p} onChange={refresh} inGroup /></div>
       ))}
-      {!pending.length && vendorPrs.some((p) => !["confirmed", "dispatched", "delivered", "installed"].includes(p.status)) && (
+      {!pending.length && vendorPrs.some((p) => !["quote_review", "confirmed", "dispatched", "delivered", "installed"].includes(p.status)) && (
         <details className="events" style={{ marginTop: 14 }}>
-          <summary>Requests to vendors ({vendorPrs.filter((p) => !["confirmed", "dispatched", "delivered", "installed"].includes(p.status)).length})</summary>
-          <div style={{ marginTop: 10 }}>{vendorPrs.filter((p) => !["confirmed", "dispatched", "delivered", "installed"].includes(p.status))
+          <summary>Requests to vendors ({vendorPrs.filter((p) => !["quote_review", "confirmed", "dispatched", "delivered", "installed"].includes(p.status)).length})</summary>
+          <div style={{ marginTop: 10 }}>{vendorPrs.filter((p) => !["quote_review", "confirmed", "dispatched", "delivered", "installed"].includes(p.status))
             .map((p) => <PrCard key={p.id} pr={p} onChange={refresh} inGroup />)}</div>
         </details>
       )}

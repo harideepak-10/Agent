@@ -143,10 +143,10 @@ def resend(body: ApproveIn, pr: PurchaseRequest = Depends(get_pr), db: Session =
 
 
 @router.post("/purchase-requests/{request_id}/accept", response_model=PurchaseRequestOut,
-             summary="Record that the vendor accepts these items at the catalog price (e.g. they replied by phone)")
+             summary="Record the vendor's reply yourself (e.g. by phone): items they accept, optional prices. You confirm it next")
 def team_accept(body: AcceptIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
                 user: User = Depends(staff)):
-    _guard(procurement.accept, pr, body.line_ids, body.eta, body.note, f"team:{user.name}")
+    _guard(procurement.accept, pr, body.line_ids, body.eta, body.note, f"team:{user.name}", body.prices)
     return _done(db, pr)
 
 

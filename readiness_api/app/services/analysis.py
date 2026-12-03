@@ -103,6 +103,7 @@ def analyse(db: Session, inspection: Inspection, llm: Optional[LLMClient]) -> tu
         {cid for cid, it in reported.items() if it.not_applicable}
         | {cid for cid in excluded if cid not in reported})
 
+    by_name = {c.name.strip().lower(): c for c in db.scalars(select(CatalogItem).where(CatalogItem.active.is_(True)))}
     for it in inspection.items:
         if it.catalog_item_id or it.not_applicable:
             continue
@@ -112,9 +113,13 @@ def analyse(db: Session, inspection: Inspection, llm: Optional[LLMClient]) -> tu
             qty, reason = it.needed_qty or max(it.damaged_qty, 1), FindingReason.damaged
         else:
             continue
+        match = by_name.get((it.name or "").strip().lower())     # typed a catalog product: use its price
         findings.append(Finding(
-            property_id=prop.id, inspection_id=inspection.id, name=it.name, category=it.category or "General",
+            property_id=prop.id, inspection_id=inspection.id, name=it.name,
+            category=(match.category if match and (it.category or "General") == "General" else it.category) or "General",
+            catalog_item_id=match.id if match else None,
             required_qty=qty, usable_qty=0, shortfall_qty=qty, reason=reason, source="rule", detail=it.notes,
+            unit_price_estimate=match.unit_price_estimate if match else 0,
         ))
 
     # 3. AI on the inspector's notes

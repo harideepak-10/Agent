@@ -205,3 +205,12 @@ details.events li { margin-bottom: 4px; }
 .check-line input { width: 18px; height: 18px; accent-color: var(--teal); }
 .plan td .muted { font-size: .82rem; }
 .plan td.src { white-space: nowrap; }
+.combo { position: relative; }
+.combo input { width: 100%; }
+.combo-list { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none;
+  background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(18, 48, 47, .14); max-height: 280px; overflow-y: auto; }
+.combo-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 7px; cursor: pointer; font-weight: 500; }
+.combo-list li small { display: block; color: var(--soft); font-weight: 400; font-size: .78rem; }
+.combo-list li b { font-weight: 600; white-space: nowrap; }
+.combo-list li.hi { background: var(--tint); }
+.price-hint { font-size: .8rem; color: var(--teal-d); font-weight: 500; }

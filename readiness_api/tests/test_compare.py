@@ -76,10 +76,11 @@ def test_online_when_cheaper_rest_to_vendors_first_to_accept(client, sent, monke
     # Panjim accepts first -> confirmed; Goa's request closes and Goa is told
     line = prs["Panjim Traders"]["lines"][0]["id"]
     view = client.post(f"/vendor/r/{token(prs['Panjim Traders'])}/accept", json={"line_ids": [line], "eta": "2026-12-10"}).json()
-    assert view["status"] == "confirmed" and view["quoted_total"] == 2200
+    assert view["status"] == "quote_review" and view["quoted_total"] == 2200
+    client.post(f"/purchase-requests/{prs['Panjim Traders']['id']}/approve", json={})
     goa = client.get(f"/purchase-requests/{prs['Goa Home Supplies']['id']}").json()
     assert goa["status"] == "cancelled" and goa["lines"][0]["note"] == "Supplied by another vendor"
-    assert sent[-1][1] == "v0@example.com" and "already been supplied" in sent[-1][3]
+    assert any(m[1] == "v0@example.com" and "already been supplied" in m[3] for m in sent)
     # Goa is too late
     late = client.post(f"/vendor/r/{token(goa)}/accept", json={"line_ids": [goa["lines"][0]["id"]]})
     assert late.status_code in (404, 409)
@@ -105,8 +106,10 @@ def test_partial_accept_and_decline_reopens(client, sent):
     assert "Online (Amazon / Flipkart)" not in prs
     goa, pan = prs["Goa Home Supplies"], prs["Panjim Traders"]
     kettle = {l["name"]: l["id"] for l in goa["lines"]}["Electric kettle"]
-    # Goa takes the kettle only
+    # Goa takes the kettle only, then the team confirms
     client.post(f"/vendor/r/{token(goa)}/accept", json={"line_ids": [kettle]})
+    assert findings(client, pid) == {"Electric kettle": "requested", "Iron and board": "requested"}
+    client.post(f"/purchase-requests/{goa['id']}/approve", json={})
     assert findings(client, pid) == {"Electric kettle": "ordered", "Iron and board": "requested"}  # Panjim may still take the iron
     view = client.get(f"/vendor/r/{token(pan)}/data").json()
     assert [l["name"] for l in view["lines"] if l["available"] is None] == ["Iron and board"]
@@ -124,6 +127,30 @@ def test_no_vendor_buys_online_only_what_is_cheaper(client, sent, monkeypatch):
     out = client.post(f"/purchase-requests/{prs[0]['id']}/approve", json={}).json()
     assert out["status"] == "approved" and [l["name"] for l in out["lines"]] == ["Electric kettle"]
     assert findings(client, pid) == {"Electric kettle": "requested", "Iron and board": "open"}
+
+
+def test_team_declines_acceptance_items_go_back_to_other_vendor(client, sent):
+    pid = setup(client)
+    prs = list(by_vendor(client, pid).values())
+    client.post(f"/purchase-requests/{prs[0]['id']}/approve", json={})
+    prs = by_vendor(client, pid)
+    goa, pan = prs["Goa Home Supplies"], prs["Panjim Traders"]
+    client.post(f"/vendor/r/{token(goa)}/accept", json={"line_ids": [l["id"] for l in goa["lines"]],
+                                                         "prices": {str(goa["lines"][0]["id"]): 5000}})
+    assert all(l["available"] is False for l in client.get(f"/vendor/r/{token(pan)}/data").json()["lines"])
+    client.post(f"/purchase-requests/{goa['id']}/reject", json={"reason": "too expensive"})
+    view = client.get(f"/vendor/r/{token(pan)}/data").json()
+    assert view["can_accept"] and all(l["available"] is None for l in view["lines"])
+    assert set(findings(client, pid).values()) == {"requested"}
+
+
+def test_typed_catalog_name_gets_catalog_price(client):
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    cl = checklist(client, pid)
+    items = full_inspection(cl) + [{"name": "electric kettle", "condition": "missing", "needed_qty": 1}]
+    client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True, "items": items})
+    f = client.get(f"/properties/{pid}/findings").json()
+    assert len(f) == 1 and f[0]["unit_price_estimate"] == 1300 and f[0]["category"] == "Kitchen"
 
 
 def test_reject_rejects_whole_plan(client, sent):

@@ -48,7 +48,7 @@ def _view(pr: PurchaseRequest) -> dict:
         "deliver_to": p.address, "city": p.city,
         "site_contact": {"name": p.site_contact_name, "phone": p.site_contact_phone},
         "needed_by": pr.needed_by.isoformat() if pr.needed_by else None,
-        "lines": [{"id": l.id, "name": l.name, "qty": l.qty, "unit": l.unit, "unit_price": l.unit_price_estimate,
+        "lines": [{"id": l.id, "name": l.name, "qty": l.qty, "unit": l.unit, "unit_price": l.unit_price_estimate, "your_price": l.unit_price_quoted,
                    "available": l.available, "note": l.note} for l in pr.lines],
         "total": pr.estimate_total,
         "open_total": round(sum(l.qty * l.unit_price_estimate for l in pr.lines if l.available is None), 2),
@@ -76,7 +76,7 @@ def vendor_data(token: str, db: Session = Depends(get_db)):
 def vendor_accept(token: str, body: AcceptIn, db: Session = Depends(get_db)):
     pr = _by_token(token, db)
     try:
-        procurement.accept(pr, body.line_ids, body.eta, body.note, "vendor")
+        procurement.accept(pr, body.line_ids, body.eta, body.note, "vendor", body.prices)
     except ProcurementError as e:
         raise HTTPException(409, str(e))
     stage.recompute(db, pr.property)

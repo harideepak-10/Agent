@@ -15,7 +15,7 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
   const reached = new Set(pr.events.map((e) => e.status));
   const at = (s) => pr.events.filter((e) => e.status === s).pop()?.at;
   const online = pr.buy_online;
-  const quoted = online && pr.lines.some((l) => l.unit_price_quoted !== null);
+  const quoted = pr.lines.some((l) => l.unit_price_quoted !== null);
   const done = (msg) => { toast(msg); onChange?.(); };
   const run = async (fn) => { try { await fn(); } catch (e) { toast(e.message, "error"); } };
 
@@ -37,6 +37,26 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
       </Modal>
     ));
   };
+
+  const confirm = () => open((close) => (
+    <Modal title={`Confirm the order with ${pr.vendor_name}?`} ok="Confirm order" onClose={close}
+      text={`${pr.vendor_name} is told the order is confirmed and can then dispatch it.`}
+      onSubmit={async () => { await post(`/purchase-requests/${pr.id}/approve`, {}); done("Order confirmed"); }}>
+      <div className="approve-lines">
+        {pr.lines.filter((l) => l.available).map((l) => <div key={l.id}><span>{l.name} × {qty(l.qty)}
+          {l.unit_price_quoted !== l.unit_price_estimate && <span className="muted"> (catalog {money(l.unit_price_estimate, cur)})</span>}</span>
+          <span>{money(l.qty * l.unit_price_quoted, cur)}</span></div>)}
+        <div className="total"><span>Total</span><span>{money(pr.quoted_total, cur)}</span></div>
+      </div>
+    </Modal>
+  ));
+  const decline = () => open((close) => (
+    <Modal title={`Decline ${pr.vendor_name}'s reply?`} danger ok="Decline" onClose={close}
+      text="Nothing is ordered from them. Other vendors who were asked can accept these items again."
+      onSubmit={async (fd) => { await post(`/purchase-requests/${pr.id}/reject`, { reason: fd.get("reason") || null }); done("Declined"); }}>
+      <Field name="reason" label="Reason" />
+    </Modal>
+  ));
 
   const bought = () => open((close) => (
     <Modal title="Mark as bought?" ok="Mark bought" onClose={close}
@@ -65,16 +85,26 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
 
   const openLines = pr.lines.filter((l) => l.available === null);
   const accept = () => open((close) => (
-    <Modal title={`What can ${pr.vendor_name} supply?`} ok="Save" onClose={close}
-      text="Use this when the vendor replies by phone or message. Ticked items are ordered from them at the catalog price; the others go to the next vendor."
+    <Modal title={`${pr.vendor_name}'s reply`} ok="Save reply" wide onClose={close}
+      text="Use this when the vendor replies by phone or message. Tick what they can supply. Their price is optional; leave it empty to use the catalog price. You confirm the order after this."
       onSubmit={async (fd) => {
-        const line_ids = openLines.filter((l) => fd.get(`a_${l.id}`)).map((l) => l.id);
-        const out = await post(`/purchase-requests/${pr.id}/accept`, { line_ids, eta: fd.get("eta") || null, note: fd.get("note") || null });
-        done(out.status === "confirmed" ? "Order confirmed" : "Saved. The vendor can't supply these.");
+        const chosen = openLines.filter((l) => fd.get(`a_${l.id}`));
+        const prices = {};
+        for (const l of chosen) {
+          const v = fd.get(`p_${l.id}`);
+          if (v !== "" && !(Number(v) > 0)) throw new Error(`Price for ${l.name} must be above 0, or leave it empty`);
+          if (v !== "") prices[l.id] = Number(v);
+        }
+        const out = await post(`/purchase-requests/${pr.id}/accept`, { line_ids: chosen.map((l) => l.id), prices, eta: fd.get("eta") || null, note: fd.get("note") || null });
+        done(out.status === "quote_review" ? "Reply saved. Confirm the order when you're ready." : "Saved. The vendor can't supply these.");
       }}>
-      <div className="approve-lines">{openLines.map((l) => (
-        <label key={l.id} className="check-line"><input type="checkbox" name={`a_${l.id}`} defaultChecked />
-          <span>{l.name} × {qty(l.qty)}</span><span>{money(l.qty * l.unit_price_estimate, cur)}</span></label>))}</div>
+      <div className="table-wrap"><table>
+        <thead><tr><th>Can supply</th><th>Item</th><th className="num">Catalog price</th><th>Vendor's price each (optional)</th></tr></thead>
+        <tbody>{openLines.map((l) => (
+          <tr key={l.id}><td><input type="checkbox" name={`a_${l.id}`} defaultChecked aria-label={`${pr.vendor_name} can supply ${l.name}`} style={{ width: 18, height: 18 }} /></td>
+            <td>{l.name} × {qty(l.qty)}</td><td className="num">{money(l.unit_price_estimate, cur)}</td>
+            <td><input name={`p_${l.id}`} type="number" min="0.01" step="0.01" placeholder={l.unit_price_estimate} aria-label={`Vendor's price for ${l.name}`} /></td></tr>))}
+        </tbody></table></div>
       <div className="grid" style={{ marginTop: 12 }}><Field name="eta" label="Expected delivery" type="date" /><Field name="note" label="Note" /></div>
     </Modal>
   ));
@@ -106,7 +136,7 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
     delivered: <B kind="primary" onClick={install}>Mark installed</B>,
   } : {
     pending_approval: <><B kind="primary" onClick={approve}>Approve</B><B kind="danger" onClick={() => rejectOrCancel("reject")}>Reject</B></>,
-    quote_review: <><B kind="primary" onClick={approve}>Approve quote</B><B kind="danger" onClick={() => rejectOrCancel("reject")}>Reject quote</B></>,
+    quote_review: <><B kind="primary" onClick={confirm}>Confirm order</B><B kind="danger" onClick={decline}>Decline</B></>,
     approved: <><B kind="primary" onClick={() => run(async () => { const o = await post(`/purchase-requests/${pr.id}/resend`, {}); done(o.status === "sent" ? "Sent to vendor" : "Still couldn't send. Check the email/WhatsApp settings."); })}>Send again</B>
       {openLines.length > 0 && <B onClick={accept}>Record vendor's reply</B>}<B kind="danger" onClick={() => rejectOrCancel("cancel")}>Cancel</B></>,
     sent: <>{openLines.length > 0 && <B onClick={accept}>Record vendor's reply</B>}<B kind="danger" onClick={() => rejectOrCancel("cancel")}>Cancel</B></>,
@@ -140,19 +170,20 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
       )}
 
       <div className="table-wrap"><table>
-        <thead><tr><th>Item</th><th className="num">Qty</th><th className="num">Catalog price</th>{quoted && <th className="num">Online</th>}</tr></thead>
+        <thead><tr><th>Item</th><th className="num">Qty</th><th className="num">Catalog price</th>{quoted && <th className="num">{online ? "Online" : "Vendor's price"}</th>}</tr></thead>
         <tbody>{pr.lines.map((l) => (
           <tr key={l.id}>
             <td>{l.buy_url ? <a href={l.buy_url} target="_blank" rel="noopener noreferrer">{l.name} on {l.buy_store || "the store"}</a> : l.name}
               {!online && l.available === true && <> <span className="chip ok">Accepted</span></>}
+              {!online && l.available === null && pr.status === "sent" && <> <span className="chip wait">Waiting</span></>}
               {l.available === false && <> <span className="chip bad">{l.note === "Supplied by another vendor" ? "Taken by another vendor" : "Can't supply"}</span></>}
               {l.note && online && <div className="muted">{l.note}</div>}</td>
             <td className="num">{qty(l.qty)} {l.unit}</td>
             <td className="num">{money(l.qty * l.unit_price_estimate, cur)}</td>
             {quoted && <td className="num">{l.unit_price_quoted !== null ? money(l.qty * l.unit_price_quoted, cur) : "—"}</td>}
           </tr>))}</tbody>
-        <tfoot><tr><td><strong>{!online && pr.quoted_total != null ? `Order with ${pr.vendor_name}` : "Total"}</strong></td><td />
-          <td className="num"><strong>{money(!online && pr.quoted_total != null ? pr.quoted_total : pr.estimate_total, cur)}</strong></td>
+        <tfoot><tr><td><strong>Total</strong></td><td />
+          <td className="num"><strong>{money(pr.estimate_total, cur)}</strong></td>
           {quoted && <td className="num"><strong>{money(pr.quoted_total, cur)}</strong></td>}</tr></tfoot>
       </table></div>
       {pr.vendor_note && <p className="muted">Vendor: {pr.vendor_note}</p>}

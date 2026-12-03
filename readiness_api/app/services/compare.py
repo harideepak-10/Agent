@@ -134,10 +134,11 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
                 r.update(source=f"{l.buy_store or 'Online'} (online)", price=l.unit_price_quoted, buy_url=l.buy_url,
                          state="bought" if m.status not in (PRStatus.approved,) else "to_buy")
             elif l.available is True:
-                r.update(source=m.vendor.name, price=l.unit_price_estimate, state="ordered")
+                r.update(source=m.vendor.name, price=l.unit_price_quoted or l.unit_price_estimate,
+                         state="accepted" if m.status == PRStatus.quote_review else "ordered")
             elif l.available is False and l.note == "Can't supply":
                 r["declined_by"].append(m.vendor.name)
-            elif l.available is None and m.status in ACTIVE and r["state"] not in ("ordered", "bought", "to_buy"):
+            elif l.available is None and m.status in ACTIVE and r["state"] not in ("ordered", "accepted", "bought", "to_buy"):
                 r["state"] = "waiting"
     out_rows = []
     for r in rows.values():

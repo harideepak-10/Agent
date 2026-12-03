@@ -157,7 +157,7 @@ export function StageRoute({ stage }) {
 
 export const PR_LABEL = {
   pending_approval: "Waiting for approval", approved: "Approved, not sent", sent: "Waiting for vendor to accept",
-  quote_review: "Quote needs approval", confirmed: "Confirmed", dispatched: "Dispatched", delivered: "Delivered",
+  quote_review: "Vendor accepted, confirm it", confirmed: "Confirmed", dispatched: "Dispatched", delivered: "Delivered",
   installed: "Installed", rejected: "Rejected", cancelled: "Cancelled",
 };
 export function PrChip({ status, online = false }) {

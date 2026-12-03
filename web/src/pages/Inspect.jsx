@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { get, post, upload } from "../api";
-import { Loading, Modal, qty, useLoad, useModal, useToast } from "../ui";
+import ProductInput, { findProduct, useCatalog } from "../ProductInput";
+import { Loading, Modal, money, qty, useLoad, useModal, useToast } from "../ui";
 
 /** Inspector walks the property: counts each checklist item, marks what isn't needed here,
  *  adds anything broken, notes and photos. */
@@ -17,6 +18,7 @@ export default function Inspect() {
 
   const [counts, setCounts] = useState({});      // catalog_item_id -> {present, damaged, notes, na}
   const [extras, setExtras] = useState([]);       // [{name, condition, qty, notes}]
+  const catalog = useCatalog();
   const [notes, setNotes] = useState("");
   const [photos, setPhotos] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -171,7 +173,8 @@ export default function Inspect() {
         <p className="muted">Things not on the checklist, e.g. a cracked mirror or a torn curtain.</p>
         {extras.map((x, i) => (
           <div className="extra-row" key={i}>
-            <label className="field">Item<input value={x.name} onChange={(e) => setExtras((xs) => xs.map((y, j) => j === i ? { ...y, name: e.target.value } : y))} placeholder="Bathroom mirror" /></label>
+            <label className="field">Item<ProductInput value={x.name} onChange={(v) => setExtras((xs) => xs.map((y, j) => j === i ? { ...y, name: v } : y))} placeholder="Bathroom mirror" />
+              {findProduct(catalog, x.name) && <span className="price-hint">Catalog price {money(findProduct(catalog, x.name).unit_price_estimate)}</span>}</label>
             <label className="field">Problem<select value={x.condition} onChange={(e) => setExtras((xs) => xs.map((y, j) => j === i ? { ...y, condition: e.target.value } : y))}>
               <option value="damaged">Damaged</option><option value="missing">Missing</option></select></label>
             <label className="field">Qty<input type="number" min="1" value={x.qty} onChange={(e) => setExtras((xs) => xs.map((y, j) => j === i ? { ...y, qty: e.target.value } : y))} /></label>
