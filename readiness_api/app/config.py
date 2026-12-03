@@ -45,6 +45,11 @@ class Settings:
     # --- purchasing ---
     # If a vendor's quote is more than this % above the approved estimate, it needs re-approval.
     quote_tolerance_percent: float = float(os.getenv("QUOTE_TOLERANCE_PERCENT", "10"))
+    # Send each purchase request to every vendor serving the city and compare their quotes.
+    compare_quotes: bool = os.getenv("COMPARE_QUOTES", "true").lower() == "true"
+    # Online shops the AI checks prices on (Anthropic web search).
+    online_price_sites: list[str] = field(default_factory=lambda: _list("ONLINE_PRICE_SITES") or ["amazon.in", "flipkart.com"])
+    anthropic_web_search_tool: str = os.getenv("ANTHROPIC_WEB_SEARCH_TOOL", "web_search_20250305")
     # After an inspection is analysed, draft purchase requests automatically (still need approval).
     auto_create_requests: bool = os.getenv("AUTO_CREATE_REQUESTS", "true").lower() == "true"
     max_photo_mb: int = int(os.getenv("MAX_PHOTO_MB", "10"))

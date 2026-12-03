@@ -47,6 +47,24 @@ class AnthropicClient:
     def complete_json(self, system: str, user: str) -> dict:
         return _parse_json(self.complete_text(system + "\nRespond with JSON only.", user))
 
+    def search_json(self, system: str, user: str, domains: list[str], max_uses: int = 10) -> dict:
+        """Let Claude search the web (only `domains`) and answer with JSON."""
+        tool = {"type": settings.anthropic_web_search_tool, "name": "web_search", "max_uses": max_uses,
+                "user_location": {"type": "approximate", "country": "IN"}}
+        if domains:
+            tool["allowed_domains"] = domains
+        resp = self._client.messages.create(
+            model=self._model, max_tokens=4000, system=system + "\nFinish with the JSON only.",
+            messages=[{"role": "user", "content": user}], tools=[tool],
+        )
+        texts = [b.text for b in resp.content if getattr(b, "type", "") == "text"]
+        for t in reversed(texts):                      # the JSON is usually the last text block
+            try:
+                return _parse_json(t)
+            except (ValueError, json.JSONDecodeError):
+                continue
+        return _parse_json("".join(texts))
+
 
 class GroqClient:
     def __init__(self, api_key: str, model: str):

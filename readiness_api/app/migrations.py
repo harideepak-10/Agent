@@ -15,6 +15,9 @@ def run(engine: Engine) -> None:
         cols = {c["name"] for c in insp.get_columns("inspection_items")}
         if "not_applicable" not in cols:
             conn.execute(text("ALTER TABLE inspection_items ADD COLUMN not_applicable BOOLEAN DEFAULT FALSE"))
+        cols = {c["name"] for c in insp.get_columns("purchase_requests")}
+        if "group_id" not in cols:
+            conn.execute(text("ALTER TABLE purchase_requests ADD COLUMN group_id VARCHAR(40)"))
         # Kitchen / smart-lock are now handled per property with "Not needed here" in the inspection.
         conn.execute(text("UPDATE catalog_items SET condition_field = NULL, condition_value = NULL "
                           "WHERE condition_field IN ('has_kitchen', 'self_checkin')"))

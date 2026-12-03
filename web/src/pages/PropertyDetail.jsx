@@ -4,6 +4,7 @@ import { STAFF, useAuth } from "../auth";
 import {
   day, Field, FindingChip, formToObject, Loading, Modal, money, qty, STAGE_NOTE, StageRoute, useLoad, useModal, useToast, words,
 } from "../ui";
+import Comparison, { groupRequests } from "./Comparison";
 import PrCard from "./PrCard";
 import PropertyFields, { PROPERTY_NUMBERS } from "./PropertyFields";
 
@@ -30,7 +31,7 @@ export default function PropertyDetail() {
   const p = r.property;
   const cur = r.currency;
   const openF = findings.filter((f) => f.status === "open");
-  const activePr = prs.filter((x) => !["installed", "cancelled", "rejected"].includes(x.status));
+  const activePr = groupRequests(prs.filter((x) => !["installed", "cancelled", "rejected"].includes(x.status)));
   const tabs = [["overview", "Overview"], ["findings", "Needs buying", openF.length], ["purchases", "Purchases", activePr.length],
     ["inspections", "Inspections", inspections.length], ...(staff ? [["details", "Details"]] : [])];
 
@@ -140,7 +141,9 @@ export default function PropertyDetail() {
         </div>
       )}
 
-      {tab === "purchases" && (prs.length ? prs.map((pr) => <PrCard key={pr.id} pr={pr} onChange={reload} />)
+      {tab === "purchases" && (prs.length ? groupRequests(prs).map((g) => g.kind === "group"
+        ? <Comparison key={g.prs[0].group_id} prs={g.prs} onChange={reload} />
+        : <PrCard key={g.pr.id} pr={g.pr} onChange={reload} />)
         : <div className="panel empty">No purchase requests yet.</div>)}
 
       {tab === "inspections" && (inspections.length ? inspections.map((i) => (

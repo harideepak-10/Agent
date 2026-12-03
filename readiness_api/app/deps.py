@@ -77,5 +77,11 @@ def get_pr(request_id: int, db: Session = Depends(get_db)) -> PurchaseRequest:
 
 def pr_out(pr: PurchaseRequest) -> PurchaseRequestOut:
     data = {c: getattr(pr, c) for c in PurchaseRequestOut.model_fields if hasattr(pr, c) and c not in ("lines", "events")}
-    data.update(vendor_name=pr.vendor.name, vendor_link=vendor_link(pr), lines=pr.lines, events=pr.events)
+    from .services.procurement import group_members
+    from sqlalchemy.orm import object_session
+    db = object_session(pr)
+    members = group_members(db, pr) if db is not None else [pr]
+    data.update(vendor_name=pr.vendor.name, vendor_email=pr.vendor.email, vendor_whatsapp=pr.vendor.whatsapp,
+                group_size=len(members), group_vendors=[m.vendor.name for m in members],
+                vendor_link=vendor_link(pr), lines=pr.lines, events=pr.events)
     return PurchaseRequestOut.model_validate(data)

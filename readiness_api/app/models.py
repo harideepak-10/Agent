@@ -254,6 +254,8 @@ class PurchaseRequest(Base):
     sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     needed_by: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     vendor_token: Mapped[str] = mapped_column(String(64), unique=True, default=lambda: secrets.token_urlsafe(24))
+    # Requests for the same items sent to several vendors share a group, so their quotes can be compared.
+    group_id: Mapped[Optional[str]] = mapped_column(String(40), index=True)
     external_order_id: Mapped[Optional[str]] = mapped_column(String(100))
     carrier: Mapped[Optional[str]] = mapped_column(String(100))
     tracking_number: Mapped[Optional[str]] = mapped_column(String(100))
@@ -287,6 +289,19 @@ class PurchaseLine(Base):
 
     request: Mapped[PurchaseRequest] = relationship(back_populates="lines")
     finding: Mapped[Optional[Finding]] = relationship()
+
+
+class OnlinePrice(Base):
+    """A price found online (Amazon, Flipkart, …) for an item in a quote comparison."""
+    __tablename__ = "online_prices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    group_id: Mapped[str] = mapped_column(String(40), index=True)
+    item_name: Mapped[str] = mapped_column(String(200))
+    store: Mapped[str] = mapped_column(String(60))
+    title: Mapped[Optional[str]] = mapped_column(String(400))
+    price: Mapped[float] = mapped_column(Float)
+    url: Mapped[Optional[str]] = mapped_column(String(1000))
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class TrackingEvent(Base):

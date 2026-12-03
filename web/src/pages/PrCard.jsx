@@ -6,7 +6,7 @@ import { Field, formToObject, Modal, money, PR_LABEL, PrChip, qty, useModal, use
 const TRACK = [["confirmed", "Confirmed"], ["dispatched", "Dispatched"], ["delivered", "Delivered"], ["installed", "Installed"]];
 const NEXT = { sent: ["confirmed"], approved: ["confirmed"], confirmed: ["dispatched", "delivered"], dispatched: ["delivered"] };
 
-export default function PrCard({ pr, onChange, showProperty = false }) {
+export default function PrCard({ pr, onChange, showProperty = false, inGroup = false }) {
   const { can } = useAuth();
   const toast = useToast();
   const [modal, open] = useModal();
@@ -23,7 +23,7 @@ export default function PrCard({ pr, onChange, showProperty = false }) {
     const total = isQuote ? pr.quoted_total : pr.estimate_total;
     const how = pr.channel === "online_store" ? "This places the order with the online store."
       : isQuote ? "This confirms the order with the vendor at the quoted price."
-      : `This sends the request to ${pr.vendor_name} by ${words(pr.channel)}.`;
+      : `This sends the request to ${pr.vendor_name}${pr.vendor_email ? ` (${pr.vendor_email})` : ""} by ${words(pr.channel)}.`;
     open((close) => (
       <Modal title={isQuote ? `Approve quote of ${money(total, cur)}?` : `Approve ${pr.number}?`} text={how}
         ok={isQuote ? "Approve quote" : "Approve and send"} onClose={close}
@@ -91,7 +91,7 @@ export default function PrCard({ pr, onChange, showProperty = false }) {
   ));
 
   const B = ({ onClick, children, kind = "ghost" }) => <button className={`btn ${kind} sm`} onClick={onClick}>{children}</button>;
-  const actions = staff && {
+  const actions = staff && !(inGroup && ["pending_approval", "quote_review"].includes(pr.status)) && {
     pending_approval: <><B kind="primary" onClick={approve}>Approve and send</B><B kind="danger" onClick={() => rejectOrCancel("reject")}>Reject</B></>,
     quote_review: <><B kind="primary" onClick={approve}>Approve quote</B><B kind="danger" onClick={() => rejectOrCancel("reject")}>Reject quote</B></>,
     approved: <><B kind="primary" onClick={() => run(async () => { const o = await post(`/purchase-requests/${pr.id}/resend`, {}); done(o.status === "sent" ? "Sent to vendor" : "Still couldn't send. Check the email/WhatsApp settings."); })}>Send again</B>
@@ -110,7 +110,7 @@ export default function PrCard({ pr, onChange, showProperty = false }) {
         <div>
           <h3>{pr.number} · {pr.vendor_name}</h3>
           <div className="pr-meta">
-            {pr.channel === "online_store" ? "Online store" : `By ${words(pr.channel)}`}
+            {pr.channel === "online_store" ? "Online store" : <>To {pr.vendor_name}{(pr.vendor_email || pr.vendor_whatsapp) && ` (${[pr.vendor_email, pr.vendor_whatsapp].filter(Boolean).join(", ")})`} by {words(pr.channel)}</>}
             {pr.external_order_id && ` · Order ${pr.external_order_id}`}
             {pr.carrier && ` · ${pr.carrier}`}{pr.tracking_number && ` ${pr.tracking_number}`}
             {pr.tracking_url && <> · <a href={pr.tracking_url} target="_blank" rel="noopener noreferrer">Track</a></>}

@@ -18,7 +18,7 @@ function PendingBadge() {
   const loc = useLocation();
   useEffect(() => {
     Promise.all(["pending_approval", "quote_review", "approved"].map((s) => get(`/purchase-requests?status=${s}`)))
-      .then((xs) => setN(xs.flat().length)).catch(() => {});
+      .then((xs) => setN(new Set(xs.flat().map((p) => p.group_id || p.id)).size)).catch(() => {});
   }, [loc.pathname]);
   return n ? <span className="nav-badge">{n}</span> : null;
 }

@@ -90,6 +90,30 @@ def approve(body: ApproveIn, pr: PurchaseRequest = Depends(get_pr), db: Session 
     return _done(db, pr)
 
 
+@router.get("/purchase-requests/{request_id}/comparison",
+            summary="Every vendor's price for the same items, next to the catalog estimate and online prices")
+def comparison(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+    from ..services.compare import comparison as build
+    return build(db, pr)
+
+
+@router.post("/purchase-requests/{request_id}/online-prices",
+             summary="AI checks Amazon / Flipkart (ONLINE_PRICE_SITES) for each item and adds them to the comparison")
+def online_prices(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db), _: User = Depends(staff)):
+    from ..services.compare import check_online
+    out = _guard(check_online, db, pr)
+    db.commit()
+    return out
+
+
+@router.post("/purchase-requests/{request_id}/choose", response_model=PurchaseRequestOut,
+             summary="Choose this vendor's quote; the others in the comparison are closed")
+def choose(body: ApproveIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
+           user: User = Depends(staff)):
+    _guard(procurement.award, db, pr, body.approved_by or user.name)
+    return _done(db, pr)
+
+
 @router.post("/purchase-requests/{request_id}/reject", response_model=PurchaseRequestOut)
 def reject(body: RejectIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
            user: User = Depends(staff)):

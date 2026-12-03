@@ -266,6 +266,11 @@ class PurchaseRequestOut(ORM):
     property_id: int
     vendor_id: int
     vendor_name: str
+    vendor_email: Optional[str] = None
+    vendor_whatsapp: Optional[str] = None
+    group_id: Optional[str] = None
+    group_size: int = 1
+    group_vendors: list[str] = Field(default_factory=list, description="All vendors asked for the same items")
     channel: Channel
     status: PRStatus
     estimate_total: float
