@@ -48,6 +48,14 @@ class Settings:
     # Send each purchase request to every vendor serving the city and compare their quotes.
     compare_quotes: bool = os.getenv("COMPARE_QUOTES", "true").lower() == "true"
     # Online shops the AI checks prices on (Anthropic web search).
+    # best_price: vendors send prices by a deadline, then the cheapest of vendors / online / catalog wins.
+    # first_accept: the first vendor to accept an item at the catalog price gets it.
+    pricing_mode: str = os.getenv("PRICING_MODE", "best_price").strip().lower()
+    vendor_reply_hours: float = float(os.getenv("VENDOR_REPLY_HOURS", "24"))
+    # Courier tracking (Ekart, Delhivery, Blue Dart, …) for online purchases and vendor shipments.
+    aftership_api_key: str = os.getenv("AFTERSHIP_API_KEY", "")
+    aftership_base: str = os.getenv("AFTERSHIP_BASE", "https://api.aftership.com/tracking/2025-07").rstrip("/")
+    tracking_refresh_minutes: int = int(os.getenv("TRACKING_REFRESH_MINUTES", "120"))
     online_price_sites: list[str] = field(default_factory=lambda: _list("ONLINE_PRICE_SITES") or ["amazon.in", "flipkart.com"])
     anthropic_web_search_tool: str = os.getenv("ANTHROPIC_WEB_SEARCH_TOOL", "web_search_20250305")
     # After an inspection is analysed, draft purchase requests automatically (still need approval).

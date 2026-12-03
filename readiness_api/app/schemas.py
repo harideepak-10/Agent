@@ -274,6 +274,10 @@ class PurchaseRequestOut(ORM):
     group_size: int = 1
     group_vendors: list[str] = Field(default_factory=list, description="All vendors asked for the same items")
     buy_online: bool = False
+    pricing: Optional[str] = None
+    reply_by: Optional[datetime] = None
+    tracking_status: Optional[str] = None
+    tracking_checked_at: Optional[datetime] = None
     channel: Channel
     status: PRStatus
     estimate_total: float
@@ -341,8 +345,14 @@ class AcceptIn(BaseModel):
     note: Optional[str] = None
 
 
+class DecideIn(BaseModel):
+    choices: dict[str, str] = Field(default_factory=dict, description='Override the recommendation per item key: '
+                                    '"online", a purchase request id, or "none". Items not listed use the recommendation.')
+
+
 class BoughtIn(BaseModel):
     order_id: Optional[str] = Field(None, description="Amazon / Flipkart order number")
+    tracking_number: Optional[str] = Field(None, description="Courier tracking number (AWB), if already shipped")
     amount_paid: Optional[float] = Field(None, gt=0, description="Defaults to the online prices found")
     note: Optional[str] = None
 

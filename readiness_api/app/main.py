@@ -5,6 +5,7 @@ Docs: http://localhost:8010/docs
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -31,7 +32,25 @@ async def lifespan(_: FastAPI):
         seed_catalog(db)
         accounts.ensure_admin(db)
     os.makedirs(settings.upload_dir, exist_ok=True)
+    task = asyncio.create_task(_tracking_loop()) if settings.aftership_api_key else None
     yield
+    if task:
+        task.cancel()
+
+
+async def _tracking_loop():
+    """Refresh courier tracking for open orders every TRACKING_REFRESH_MINUTES."""
+    from .services.tracking import refresh_all
+
+    def run():
+        with SessionLocal() as db:
+            return refresh_all(db)
+    while True:
+        await asyncio.sleep(max(settings.tracking_refresh_minutes, 10) * 60)
+        try:
+            await asyncio.to_thread(run)
+        except Exception:     # keep the loop alive
+            logging.getLogger(__name__).exception("tracking refresh failed")
 
 
 app = FastAPI(

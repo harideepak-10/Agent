@@ -2,6 +2,17 @@
 Purchasing: turn findings into purchase requests, buy each item at (or below) its catalog
 price, and track it to installation. Nobody types prices: the catalog price is the price.
 
+  Two pricing modes (PRICING_MODE): best_price (default) and first_accept.
+
+  best_price:
+  1. Draft: one request per vendor in the city, at catalog prices (online-only if there's no vendor).
+  2. Approve: Amazon / Flipkart prices are checked and every vendor is asked for their price by a
+     deadline (VENDOR_REPLY_HOURS). Vendors accept our price or enter a lower/own one.
+  3. Decide: when everyone replied or the deadline passed, each item goes to the cheapest option at or
+     below the catalog price (a vendor wins a tie with online). The team confirms the plan in one click:
+     vendor orders are confirmed, online items go to "Buy online", unpicked vendors are told.
+
+  first_accept:
   1. After an inspection the agent drafts one request per vendor serving the property's city
      (all at catalog prices), grouped together. With no vendor, an online-only draft is made.
   2. The team approves once. The agent then checks Amazon / Flipkart (AI web search). Items found
@@ -21,7 +32,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import func, select
@@ -148,6 +159,9 @@ def create_group(db: Session, prop: Property, vendors: list[Vendor], findings: l
         return [create_request(db, prop, online_vendor(db), findings, requested_by, group_id=gid,
                                check_open=False, buy_online=True)]
     prs = [create_request(db, prop, v, findings, requested_by, group_id=gid, check_open=False) for v in vendors]
+    mode = "best_price" if settings.pricing_mode == "best_price" else "first_accept"
+    for pr in prs:
+        pr.pricing = mode
     if len(prs) > 1:
         for pr in prs:
             event(pr, "group", "system", f"Same items for {len(prs)} vendors: " + ", ".join(v.name for v in vendors))
@@ -190,6 +204,17 @@ def auto_requests(db: Session, prop: Property, requested_by: str = "agent") -> t
 
 # ---------------------------------------------------------------- approval & sending
 
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def is_best_price(pr: PurchaseRequest) -> bool:
+    return (pr.pricing or "first_accept") == "best_price" and not pr.buy_online
+
+
+def _by(pr: PurchaseRequest) -> str:
+    return f" by {pr.reply_by.astimezone(IST):%d %b, %I:%M %p}" if pr.reply_by else ""
+
+
 def _message(pr: PurchaseRequest) -> tuple[str, str]:
     prop = pr.property
     lines = "\n".join(f"  - {l.name}: {l.qty:g} {l.unit} at {l.unit_price_estimate:g} each = "
@@ -202,8 +227,12 @@ def _message(pr: PurchaseRequest) -> tuple[str, str]:
         f"{lines}\n\nTotal: {pr.estimate_total:g} {pr.currency}\n\nDeliver to: {prop.address or 'to be confirmed'}"
         f"{f' (site contact: {prop.site_contact_name}, {prop.site_contact_phone})' if prop.site_contact_phone else ''}"
         f"{needed}\n\n"
-        f"These are our fixed prices. Please open this link and accept the items you can supply"
-        f" (the first supplier to accept gets the order), and later add the dispatch details:\n{vendor_link(pr)}\n\n"
+        + (f"These are our target prices. Please open this link{_by(pr)} and accept them or enter your own price, "
+           f"and untick anything you can't supply. The best price gets the order; we'll confirm with you:\n{vendor_link(pr)}\n\n"
+           if is_best_price(pr) else
+           f"These are our fixed prices. Please open this link and accept the items you can supply"
+           f" (the first supplier to accept gets the order), and later add the dispatch details:\n{vendor_link(pr)}\n\n")
+        + 
         f"Thank you,\n{settings.company_name}"
     )
     return subject, body
@@ -261,10 +290,14 @@ def approve(db: Session, pr: PurchaseRequest, approved_by: str) -> PurchaseReque
     """Approve the buying plan: check online prices, buy online what's at or below the catalog
     price, and send the rest to every vendor at the catalog price."""
     if pr.status == PRStatus.quote_review:      # vendor accepted: the team confirms the order
+        if is_best_price(pr):
+            return decide(db, pr, approved_by, {})
         return confirm_order(pr, approved_by)
     if pr.status != PRStatus.pending_approval:
         raise ProcurementError(f"{pr.number} is {pr.status.value}; only pending requests can be approved")
     members = [m for m in group_members(db, pr) if m.status == PRStatus.pending_approval]
+    if any(is_best_price(m) for m in members):
+        return _approve_best_price(db, pr, members, approved_by)
     from .compare import online_matches
     matches, why = online_matches(db, members)          # {key: OnlinePrice} at or below catalog price
 
@@ -377,6 +410,104 @@ def decline_acceptance(db: Session, pr: PurchaseRequest, by: str, reason: Option
     return pr
 
 
+def _approve_best_price(db: Session, pr: PurchaseRequest, members: list[PurchaseRequest], by: str) -> PurchaseRequest:
+    from .compare import ensure_online_checked
+    note = ensure_online_checked(db, members)
+    deadline = _now() + timedelta(hours=settings.vendor_reply_hours)
+    for m in members:
+        m.approved_by, m.approved_at, m.reply_by = by, _now(), deadline
+        event(m, "approved", f"team:{by}", (note + ". " if note else "")
+              + f"Asked for prices by {deadline.astimezone(IST):%d %b, %I:%M %p}")
+        dispatch_request(m)
+    return pr
+
+
+def _online_request(db: Session, lead: PurchaseRequest, picks: list[tuple["PurchaseLine", object]], by: str) -> PurchaseRequest:
+    """A "Buy online" request for (line, OnlinePrice) picks."""
+    o = PurchaseRequest(number=_next_number(db), property=lead.property, vendor=online_vendor(db),
+                        channel=Channel.online_store, status=PRStatus.approved, currency=lead.currency,
+                        requested_by="agent", needed_by=lead.needed_by, group_id=lead.group_id, buy_online=True,
+                        approved_by=by, approved_at=_now())
+    for l, op in picks:
+        o.lines.append(PurchaseLine(finding_id=l.finding_id, name=l.name, qty=l.qty, unit=l.unit, store_sku=l.store_sku,
+                                    unit_price_estimate=l.unit_price_estimate, unit_price_quoted=op.price,
+                                    buy_url=op.url, buy_store=op.store, available=True,
+                                    note=(op.title or "")[:300] or None))
+    o.estimate_total = round(sum(l.qty * l.unit_price_estimate for l in o.lines), 2)
+    o.quoted_total = round(sum(l.qty * l.unit_price_quoted for l in o.lines), 2)
+    db.add(o)
+    db.flush()
+    event(o, "buy_online", f"team:{by}", f"Cheapest online ({o.quoted_total:g} vs catalog {o.estimate_total:g} "
+          f"{o.currency}). Buy from the links, then mark it bought.")
+    return o
+
+
+def decide(db: Session, pr: PurchaseRequest, by: str, choices: Optional[dict] = None) -> PurchaseRequest:
+    """Best price: give each item to the chosen (default: recommended) supplier and close the rest.
+    choices: {item_key: "online" | <request id> | "none"} to override the recommendation."""
+    from .compare import options
+    members = group_members(db, pr)
+    vendor_members = [m for m in members if not m.buy_online]
+    if not any(m.status in (PRStatus.sent, PRStatus.approved, PRStatus.quote_review) for m in vendor_members) \
+            or not any(is_best_price(m) for m in vendor_members):
+        raise ProcurementError("This buying plan has already been decided")
+    opts = options(db, members)
+    choices = {str(k): str(v) for k, v in (choices or {}).items()}
+    pick: dict[str, str] = {}
+    for key, o in opts.items():
+        c = choices.get(key, o["recommended"] or "none")
+        valid = {"none"} | ({"online"} if o["online"] else set()) | {str(i) for i in o["vendors"]}
+        if c not in valid:
+            raise ProcurementError(f"{o['name']}: that supplier didn't offer it")
+        pick[key] = c
+
+    # 1. vendors who never replied
+    for m in vendor_members:
+        if m.status in (PRStatus.sent, PRStatus.approved):
+            m.status = PRStatus.cancelled
+            event(m, PRStatus.cancelled.value, f"team:{by}", "No reply before the decision")
+            _notify(m, f"{m.number}: closed", f"Thank you. We've now chosen suppliers for {m.number}, so this request is closed.")
+    # 2. vendors who replied: confirm what they won
+    for m in vendor_members:
+        if m.status != PRStatus.quote_review:
+            continue
+        won = [l for l in m.lines if l.available and pick.get(line_key(l)) == str(m.id)]
+        for l in m.lines:
+            if l.available and l not in won:
+                l.available, l.note = False, "Another supplier was chosen"
+        if won:
+            m.quoted_total = round(sum(l.qty * l.unit_price_quoted for l in won), 2)
+            confirm_order(m, by)
+        else:
+            m.status = PRStatus.cancelled
+            event(m, PRStatus.cancelled.value, f"team:{by}", "Another supplier was chosen")
+            _notify(m, f"{m.number}: not selected", f"Thank you for your prices on {m.number}. Another supplier was "
+                    "chosen this time.")
+    # 3. online
+    lines_by_key = {}
+    for m in members:
+        for l in m.lines:
+            lines_by_key.setdefault(line_key(l), l)
+    picks = [(lines_by_key[k], opts[k]["online"]["op"]) for k, c in pick.items() if c == "online"]
+    if picks:
+        _online_request(db, vendor_members[0] if vendor_members else pr, picks, by)
+    # 4. nothing chosen: back on the list
+    for k, c in pick.items():
+        l = lines_by_key.get(k)
+        if c == "none" and l is not None and l.finding and l.finding.status == FindingStatus.requested:
+            l.finding.status = FindingStatus.open
+    return pr
+
+
+def _notify(m: PurchaseRequest, subject: str, text: str) -> None:
+    if m.channel == Channel.online_store:
+        return
+    try:
+        send_email(m.vendor.email or "", subject, f"{text}\n\n{settings.company_name}")
+    except ChannelError:
+        pass
+
+
 def dispatch_request(pr: PurchaseRequest) -> None:
     if pr.buy_online:
         return
@@ -387,7 +518,7 @@ def dispatch_request(pr: PurchaseRequest) -> None:
 
 
 def mark_bought(pr: PurchaseRequest, by: str, order_id: Optional[str], total: Optional[float],
-                note: Optional[str]) -> PurchaseRequest:
+                note: Optional[str], tracking_number: Optional[str] = None) -> PurchaseRequest:
     """The team bought the online items from the links."""
     if not pr.buy_online or pr.status != PRStatus.approved:
         raise ProcurementError(f"{pr.number} isn't waiting to be bought online")
@@ -396,6 +527,8 @@ def mark_bought(pr: PurchaseRequest, by: str, order_id: Optional[str], total: Op
             raise ProcurementError("Amount paid must be above 0")
         pr.quoted_total = round(total, 2)
     pr.external_order_id = order_id or pr.external_order_id
+    if tracking_number:
+        pr.tracking_number, pr.tracking_id = tracking_number.strip(), None
     pr.status = PRStatus.confirmed
     pr.sent_at = _now()
     _mark_findings(pr, FindingStatus.ordered)
@@ -489,6 +622,17 @@ def accept(pr: PurchaseRequest, line_ids: list[int], eta: Optional[str], note: O
 
     from sqlalchemy.orm import object_session
     db = object_session(pr)
+    if is_best_price(pr):
+        if accepted:
+            pr.status = PRStatus.quote_review
+            own = [l.name for l in accepted if l.unit_price_quoted != l.unit_price_estimate]
+            event(pr, "replied", actor, f"Prices for {len(accepted)} item(s), {pr.quoted_total:g} {pr.currency}"
+                  + (f" (own price for {', '.join(own)})" if own else " at our prices")
+                  + (f"; can't supply: {', '.join(declined)}" if declined else "") + (f". {note}" if note else ""))
+        else:
+            pr.status = PRStatus.cancelled
+            event(pr, PRStatus.cancelled.value, actor, "Can't supply any of the items" + (f". {note}" if note else ""))
+        return pr
     others = [m for m in group_members(db, pr) if m.id != pr.id] if db is not None else []
     if accepted:
         pr.status = PRStatus.quote_review
@@ -546,6 +690,8 @@ def update_status(pr: PurchaseRequest, status: PRStatus, actor: str, carrier: Op
         pass   # allow updating tracking details without a status change
     elif status not in FLOW.get(pr.status, set()):
         raise ProcurementError(f"Can't go from {pr.status.value} to {status.value}")
+    if tracking_number and tracking_number != pr.tracking_number:
+        pr.tracking_id, pr.tracking_status = None, None
     for attr, val in (("carrier", carrier), ("tracking_number", tracking_number),
                       ("tracking_url", tracking_url), ("eta", eta)):
         if val:

@@ -64,12 +64,14 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
       onSubmit={async (fd) => {
         const amount = fd.get("amount_paid");
         if (amount !== "" && Number(amount) <= 0) throw new Error("Amount paid must be above 0");
-        await post(`/purchase-requests/${pr.id}/bought`, { order_id: fd.get("order_id") || null, amount_paid: amount === "" ? null : Number(amount), note: fd.get("note") || null });
+        await post(`/purchase-requests/${pr.id}/bought`, { order_id: fd.get("order_id") || null, amount_paid: amount === "" ? null : Number(amount),
+          tracking_number: fd.get("tracking_number") || null, note: fd.get("note") || null });
         done("Marked bought");
       }}>
       <div className="grid">
         <Field name="order_id" label="Order number" />
         <Field name="amount_paid" label="Amount paid" type="number" min={0.01} step="0.01" value={pr.quoted_total ?? ""} />
+        <Field name="tracking_number" label="Courier tracking number" hint="In the order details once it ships. You can add it later with Update delivery." wide />
         <Field name="note" label="Note" wide />
       </div>
     </Modal>
@@ -113,9 +115,9 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
     <Modal title={`Update ${pr.number}`} ok="Save update" onClose={close}
       onSubmit={async (fd) => { await post(`/purchase-requests/${pr.id}/status`, formToObject(fd)); done("Delivery updated"); }}>
       <div className="grid">
-        <Field name="status" label="Status" options={(NEXT[pr.status] || []).map((s) => [s, PR_LABEL[s]])} wide />
+        <Field name="status" label="Status" options={[[pr.status, `No change (${PR_LABEL[pr.status]})`], ...(NEXT[pr.status] || []).map((s) => [s, PR_LABEL[s]])]} wide />
         <Field name="carrier" label="Courier" value={pr.carrier} />
-        <Field name="tracking_number" label="Tracking number" value={pr.tracking_number} />
+        <Field name="tracking_number" label="Courier tracking number (AWB)" value={pr.tracking_number} />
         <Field name="tracking_url" label="Tracking link" type="url" value={pr.tracking_url} wide />
         <Field name="eta" label="Expected delivery" value={pr.eta} />
         <Field name="note" label="Note" />
@@ -129,10 +131,15 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
   ));
 
   const B = ({ onClick, children, kind = "ghost" }) => <button className={`btn ${kind} sm`} onClick={onClick}>{children}</button>;
-  const actions = staff && !(inGroup && pr.status === "pending_approval") && (online ? {
+  const refreshTracking = () => run(async () => {
+    const o = await post(`/purchase-requests/${pr.id}/track`);
+    done(o.status !== pr.status ? `Now ${PR_LABEL[o.status].toLowerCase()}` : "Tracking updated");
+  });
+  const trackBtn = pr.tracking_number && ["confirmed", "dispatched"].includes(pr.status) && <B onClick={refreshTracking}>Refresh tracking</B>;
+  const actions = staff && !(inGroup && pr.status === "pending_approval") && !(inGroup && pr.pricing === "best_price" && pr.status === "quote_review") && (online ? {
     approved: <><B kind="primary" onClick={bought}>Mark bought</B><B kind="danger" onClick={() => rejectOrCancel("cancel")}>Cancel</B></>,
-    confirmed: <><B kind="primary" onClick={status}>Update delivery</B><B kind="danger" onClick={() => rejectOrCancel("cancel")}>Cancel</B></>,
-    dispatched: <B kind="primary" onClick={status}>Update delivery</B>,
+    confirmed: <>{trackBtn}<B kind="primary" onClick={status}>Update delivery</B><B kind="danger" onClick={() => rejectOrCancel("cancel")}>Cancel</B></>,
+    dispatched: <>{trackBtn}<B kind="primary" onClick={status}>Update delivery</B></>,
     delivered: <B kind="primary" onClick={install}>Mark installed</B>,
   } : {
     pending_approval: <><B kind="primary" onClick={approve}>Approve</B><B kind="danger" onClick={() => rejectOrCancel("reject")}>Reject</B></>,
@@ -141,9 +148,9 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
       {openLines.length > 0 && <B onClick={accept}>Record vendor's reply</B>}<B kind="danger" onClick={() => rejectOrCancel("cancel")}>Cancel</B></>,
     sent: <>{openLines.length > 0 && <B onClick={accept}>Record vendor's reply</B>}<B kind="danger" onClick={() => rejectOrCancel("cancel")}>Cancel</B></>,
     confirmed: <>{pr.channel === "online_store" && <B onClick={() => run(async () => { await post(`/purchase-requests/${pr.id}/refresh`); done("Store status checked"); })}>Check store</B>}
-      <B kind="primary" onClick={status}>Update delivery</B><B kind="danger" onClick={() => rejectOrCancel("cancel")}>Cancel</B></>,
+      {trackBtn}<B kind="primary" onClick={status}>Update delivery</B><B kind="danger" onClick={() => rejectOrCancel("cancel")}>Cancel</B></>,
     dispatched: <>{pr.channel === "online_store" && <B onClick={() => run(async () => { await post(`/purchase-requests/${pr.id}/refresh`); done("Store status checked"); })}>Check store</B>}
-      <B kind="primary" onClick={status}>Update delivery</B></>,
+      {trackBtn}<B kind="primary" onClick={status}>Update delivery</B></>,
     delivered: <B kind="primary" onClick={install}>Mark installed</B>,
   })[pr.status];
 
@@ -161,6 +168,8 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
             {pr.approved_by && ` · Approved by ${pr.approved_by}`}
             {showProperty && <> · <Link to={`/properties/${pr.property_id}`}>View property</Link></>}
           </div>
+          {pr.tracking_status && <div className="track-line">{pr.tracking_status}
+            {pr.tracking_checked_at && <span className="muted"> · checked {new Date(pr.tracking_checked_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</span>}</div>}
         </div>
         <PrChip status={pr.status} online={online} />
       </div>
@@ -176,7 +185,7 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
             <td>{l.buy_url ? <a href={l.buy_url} target="_blank" rel="noopener noreferrer">{l.name} on {l.buy_store || "the store"}</a> : l.name}
               {!online && l.available === true && <> <span className="chip ok">Accepted</span></>}
               {!online && l.available === null && pr.status === "sent" && <> <span className="chip wait">Waiting</span></>}
-              {l.available === false && <> <span className="chip bad">{l.note === "Supplied by another vendor" ? "Taken by another vendor" : "Can't supply"}</span></>}
+              {l.available === false && <> <span className="chip bad">{l.note === "Supplied by another vendor" ? "Taken by another vendor" : l.note === "Another supplier was chosen" ? "Cheaper elsewhere" : "Can't supply"}</span></>}
               {l.note && online && <div className="muted">{l.note}</div>}</td>
             <td className="num">{qty(l.qty)} {l.unit}</td>
             <td className="num">{money(l.qty * l.unit_price_estimate, cur)}</td>

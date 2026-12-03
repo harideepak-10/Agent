@@ -99,7 +99,7 @@ export function useModal() {
 
 // ---------------------------------------------------------------- form fields
 
-export function Field({ label, name, type = "text", value, required, placeholder, wide, options, step, min, rows = 3 }) {
+export function Field({ label, name, type = "text", value, required, placeholder, wide, options, step, min, rows = 3, hint }) {
   let input;
   if (options) {
     input = <select name={name} defaultValue={value ?? ""} required={required}>{options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>;
@@ -108,7 +108,7 @@ export function Field({ label, name, type = "text", value, required, placeholder
   } else {
     input = <input name={name} type={type} defaultValue={value ?? ""} placeholder={placeholder} required={required} step={step} min={min} />;
   }
-  return <label className={`field ${wide ? "wide" : ""}`}>{label}{input}</label>;
+  return <label className={`field ${wide ? "wide" : ""}`}>{label}{input}{hint && <span className="muted">{hint}</span>}</label>;
 }
 export const Check = ({ name, label, checked }) => (
   <label className="check"><input type="checkbox" name={name} defaultChecked={checked} />{label}</label>

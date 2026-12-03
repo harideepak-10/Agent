@@ -258,6 +258,11 @@ class PurchaseRequest(Base):
     group_id: Mapped[Optional[str]] = mapped_column(String(40), index=True)
     # Items found online at or below the catalog price: the team buys them from the product links.
     buy_online: Mapped[bool] = mapped_column(Boolean, default=False)
+    pricing: Mapped[Optional[str]] = mapped_column(String(20))        # best_price | first_accept (None = first_accept)
+    reply_by: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    tracking_id: Mapped[Optional[str]] = mapped_column(String(64))    # AfterShip tracking id
+    tracking_status: Mapped[Optional[str]] = mapped_column(String(200))
+    tracking_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     external_order_id: Mapped[Optional[str]] = mapped_column(String(100))
     carrier: Mapped[Optional[str]] = mapped_column(String(100))
     tracking_number: Mapped[Optional[str]] = mapped_column(String(100))

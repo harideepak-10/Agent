@@ -12,7 +12,7 @@ from ..db import get_db
 from ..deps import get_pr, get_property, get_vendor, pr_out, anyone, staff
 from ..models import Finding, PRStatus, Property, PurchaseRequest, User, Vendor
 from ..schemas import (
-    AcceptIn, ApproveIn, AutoPurchaseOut, BoughtIn, FindingOut, PurchaseRequestCreate, PurchaseRequestOut, QuoteIn, RejectIn,
+    AcceptIn, ApproveIn, AutoPurchaseOut, BoughtIn, DecideIn, FindingOut, PurchaseRequestCreate, PurchaseRequestOut, QuoteIn, RejectIn,
     StatusUpdateIn, StoreWebhookIn,
 )
 from ..services import procurement, stage
@@ -112,11 +112,27 @@ def online_prices(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(g
     return out
 
 
+@router.post("/purchase-requests/{request_id}/decide", response_model=PurchaseRequestOut,
+             summary="Best price: give each item to the cheapest supplier (or your choice) and close the other vendors")
+def decide(body: DecideIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
+           user: User = Depends(staff)):
+    _guard(procurement.decide, db, pr, user.name, body.choices)
+    return _done(db, pr)
+
+
+@router.post("/purchase-requests/{request_id}/track", response_model=PurchaseRequestOut,
+             summary="Refresh courier tracking (AfterShip) for this order's tracking number")
+def track(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db), _: User = Depends(staff)):
+    from ..services.tracking import refresh
+    _guard(refresh, pr)
+    return _done(db, pr)
+
+
 @router.post("/purchase-requests/{request_id}/bought", response_model=PurchaseRequestOut,
              summary="Online items: you bought them from the links (order number and amount paid are optional)")
 def bought(body: BoughtIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
            user: User = Depends(staff)):
-    _guard(procurement.mark_bought, pr, user.name, body.order_id, body.amount_paid, body.note)
+    _guard(procurement.mark_bought, pr, user.name, body.order_id, body.amount_paid, body.note, body.tracking_number)
     return _done(db, pr)
 
 

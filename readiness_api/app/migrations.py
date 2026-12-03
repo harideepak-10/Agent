@@ -20,6 +20,11 @@ def run(engine: Engine) -> None:
             conn.execute(text("ALTER TABLE purchase_requests ADD COLUMN group_id VARCHAR(40)"))
         if "buy_online" not in cols:
             conn.execute(text("ALTER TABLE purchase_requests ADD COLUMN buy_online BOOLEAN DEFAULT FALSE"))
+        for col, typ in (("pricing", "VARCHAR(20)"), ("reply_by", "TIMESTAMP WITH TIME ZONE"),
+                         ("tracking_id", "VARCHAR(64)"), ("tracking_status", "VARCHAR(200)"),
+                         ("tracking_checked_at", "TIMESTAMP WITH TIME ZONE")):
+            if col not in cols:
+                conn.execute(text(f"ALTER TABLE purchase_requests ADD COLUMN {col} {typ}"))
         cols = {c["name"] for c in insp.get_columns("purchase_lines")}
         if "buy_url" not in cols:
             conn.execute(text("ALTER TABLE purchase_lines ADD COLUMN buy_url VARCHAR(1000)"))

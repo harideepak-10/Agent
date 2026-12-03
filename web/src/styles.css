@@ -214,3 +214,5 @@ details.events li { margin-bottom: 4px; }
 .combo-list li b { font-weight: 600; white-space: nowrap; }
 .combo-list li.hi { background: var(--tint); }
 .price-hint { font-size: .8rem; color: var(--teal-d); font-weight: 500; }
+.track-line { margin-top: 6px; font-size: .88rem; font-weight: 500; color: var(--teal-d); }
+.cmp select { min-width: 190px; }

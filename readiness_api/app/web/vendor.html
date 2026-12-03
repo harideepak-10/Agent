@@ -50,8 +50,8 @@
   </section>
 
   <section id="acceptBox" hidden>
-    <h2>Can you supply these at our prices?</h2>
-    <p class="muted">Untick anything you can't supply. If your price is different, enter it (optional); otherwise our price is used. The first supplier to accept an item gets it, and we confirm the order with you.</p>
+    <h2 id="acceptTitle">Can you supply these at our prices?</h2>
+    <p class="muted" id="acceptHelp">Untick anything you can't supply. If your price is different, enter it (optional); otherwise our price is used. The first supplier to accept an item gets it, and we confirm the order with you.</p>
     <form id="acceptForm">
       <div id="lines"></div>
       <div class="total"><span>Your order</span><span id="total">0</span></div>
@@ -102,6 +102,7 @@ function render() {
   document.title = `${data.number} · ${data.company}`;
   $("company").textContent = data.company;
   $("number").textContent = `${data.number} for ${data.vendor}`;
+  if (data.best_price && data.status === "quote_review") { $("status").textContent = "Prices sent, waiting for our decision"; } else
   $("status").textContent = (data.status === "sent" || data.status === "approved") && !data.can_accept
     ? "Already supplied by another vendor" : (LABEL[data.status] || data.status);
   $("deliver").textContent = data.deliver_to || "To be confirmed";
@@ -109,6 +110,12 @@ function render() {
   $("needed").textContent = data.needed_by ? `Needed by ${new Date(data.needed_by).toLocaleDateString()}` : "";
 
   $("acceptBox").hidden = !data.can_accept;
+  if (data.best_price) {
+    const by = data.reply_by ? new Date(data.reply_by).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "";
+    $("acceptTitle").textContent = "Send us your prices" + (by ? ` by ${by}` : "");
+    $("acceptHelp").textContent = "Our target price is shown. Accept it, or enter your own price for one unit. Untick anything you can't supply. The best price gets the order, and we'll confirm with you before you dispatch.";
+    $("acceptBtn").dataset.word = "Send prices";
+  }
   if (data.can_accept) {
     const open = data.lines.filter((l) => l.available === null);
     $("lines").innerHTML = open.map((l) => `
@@ -132,7 +139,8 @@ function render() {
       });
       $("total").textContent = money(t);
       $("acceptBtn").disabled = !n;
-      $("acceptBtn").textContent = n === open.length ? "Accept order" : `Accept ${n} of ${open.length} items`;
+      const w = $("acceptBtn").dataset.word || "Accept order";
+      $("acceptBtn").textContent = n === open.length ? w : `${w.split(" ")[0]} for ${n} of ${open.length} items`;
     };
     document.querySelectorAll("#lines input").forEach((el) => { el.onchange = recalc; el.oninput = recalc; });
     recalc();
@@ -156,7 +164,8 @@ async function accept(ids, prices = {}) {
   try {
     data = await call("/accept", { line_ids: ids, prices, eta: $("eta").value || null, note: $("note").value.trim() || null });
     render();
-    flash(data.status === "quote_review" ? "Thank you. We'll confirm the order with you shortly. Please don't dispatch until then." : "Thank you for letting us know.");
+    flash(data.status === "quote_review" ? (data.best_price ? "Thank you. We'll let you know if your prices are chosen. Please don't dispatch until we confirm."
+      : "Thank you. We'll confirm the order with you shortly. Please don't dispatch until then.") : "Thank you for letting us know.");
   } catch (x) { err(x.message); call("/data").then((d) => { data = d; render(); }).catch(() => {}); }
 }
 $("acceptForm").onsubmit = (e) => {

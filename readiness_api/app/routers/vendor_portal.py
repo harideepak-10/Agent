@@ -54,6 +54,8 @@ def _view(pr: PurchaseRequest) -> dict:
         "open_total": round(sum(l.qty * l.unit_price_estimate for l in pr.lines if l.available is None), 2),
         "quoted_total": pr.quoted_total, "eta": pr.eta, "carrier": pr.carrier,
         "tracking_number": pr.tracking_number, "tracking_url": pr.tracking_url,
+        "best_price": procurement.is_best_price(pr),
+        "reply_by": pr.reply_by.isoformat() if pr.reply_by else None,
         "can_accept": pr.status in (PRStatus.sent, PRStatus.approved) and any(l.available is None for l in pr.lines),
         "next_statuses": [s.value for s in (PRStatus.dispatched, PRStatus.delivered)
                           if s in procurement.FLOW.get(pr.status, set())],
