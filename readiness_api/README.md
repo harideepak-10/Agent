@@ -38,9 +38,24 @@ Nothing is bought without a person approving the purchase request.
 | `awaiting_install` | Delivered, not yet installed |
 | `ready` | Inspected and nothing outstanding |
 
+## Accounts and roles
+
+People sign in with email and password (`POST /auth/login` returns a token; send it as `Authorization: Bearer <token>`).
+The first admin is created on start-up from `ADMIN_EMAIL` / `ADMIN_PASSWORD`; the admin then adds the team.
+
+| Role | Can |
+|---|---|
+| Inspector | See properties, record inspections and photos |
+| Manager | Everything an inspector can, plus add/edit properties, approve purchases, update deliveries, vendors, catalog |
+| Admin | Everything, plus manage the team |
+
+Other systems can call the API with an `X-API-Key` from `API_KEYS` (treated as admin).
+Approvals and updates are recorded under the signed-in person's name.
+
 ## API overview
 
-All endpoints need `X-API-Key` except `/health`, `/inspect` (asks for the key), vendor links and the store webhook.
+All endpoints need a signed-in user except `/health`, `/auth/login`, vendor links and the store webhook.
+Account endpoints: `POST /auth/login` · `GET /auth/me` · `POST /auth/password` · `GET/POST /users` · `PATCH /users/{id}` (admin).
 
 | Area | Endpoints |
 |---|---|
@@ -58,23 +73,26 @@ Full interactive docs: `/docs`.
 ### Example
 
 ```bash
-KEY=your-key; API=http://localhost:8010
-curl -X POST $API/properties -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{
+API=http://localhost:8010
+TOKEN=$(curl -s -X POST $API/auth/login -H "Content-Type: application/json" \
+  -d '{"email":"you@company.com","password":"change-me"}' | python -c "import sys,json;print(json.load(sys.stdin)['access_token'])")
+AUTH="Authorization: Bearer $TOKEN"
+curl -X POST $API/properties -H "$AUTH" -H "Content-Type: application/json" -d '{
   "code":"GOA-0142","name":"Sea Breeze","bedrooms":3,"bathrooms":2,"beds":4,"max_guests":8,
   "has_kitchen":true,"self_checkin":false,"street":"12 Beach Road","city":"Goa","country":"India",
   "site_contact_name":"Suresh","site_contact_phone":"+91 90000 00000"}'
 
-curl -X POST $API/vendors -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{
+curl -X POST $API/vendors -H "$AUTH" -H "Content-Type: application/json" -d '{
   "name":"Goa Home Supplies","email":"orders@shop.example","whatsapp":"+919800000000",
   "channel":"email_and_whatsapp","categories":["*"],"cities":["Goa"]}'
 
-curl -X POST $API/properties/1/inspections -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{
+curl -X POST $API/properties/1/inspections -H "$AUTH" -H "Content-Type: application/json" -d '{
   "inspector_name":"Anu","submit":true,"general_notes":"Curtains in bedroom 2 are torn",
   "items":[{"catalog_item_id":1,"present_qty":2},{"catalog_item_id":6,"present_qty":6,"damaged_qty":1},
            {"name":"Bathroom mirror","category":"Bathroom","condition":"damaged","present_qty":1,"damaged_qty":1}]}'
 
-curl "$API/purchase-requests?property_id=1&status=pending_approval" -H "X-API-Key: $KEY"
-curl -X POST $API/purchase-requests/1/approve -H "X-API-Key: $KEY" -H "Content-Type: application/json" -d '{"approved_by":"Deepak"}'
+curl "$API/purchase-requests?property_id=1&status=pending_approval" -H "$AUTH"
+curl -X POST $API/purchase-requests/1/approve -H "$AUTH" -H "Content-Type: application/json" -d '{"approved_by":"Deepak"}'
 ```
 
 ## Buying channels
@@ -105,7 +123,7 @@ uvicorn app.main:app --reload --port 8010
 ```
 
 - API docs: http://localhost:8010/docs
-- Inspection form: http://localhost:8010/inspect
+- Web app: see `../web/README.md` (React)
 
 ## Tests
 
@@ -116,6 +134,6 @@ pytest -q
 ## Production notes
 
 - Use Postgres (`DATABASE_URL`). Tables are created on start-up; add Alembic before changing columns later.
-- Set `API_KEYS` (long random values). With it empty the API is open.
+- Set `JWT_SECRET` to a long random value and change the admin password after first sign-in.
 - Photos are stored in `UPLOAD_DIR`; on Render's free plan that disk resets on deploy. Use a Render disk or S3.
 - Catalog prices are estimates. Update them with `PATCH /catalog/{id}` to match your suppliers.

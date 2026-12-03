@@ -27,6 +27,14 @@ class Settings:
     currency: str = os.getenv("CURRENCY", "INR")
     company_name: str = os.getenv("COMPANY_NAME", "Our team")
 
+    # --- accounts ---
+    jwt_secret: str = os.getenv("JWT_SECRET", "dev-only-change-me")
+    jwt_hours: int = int(os.getenv("JWT_HOURS", "12"))
+    # First admin, created on start-up when there are no users yet.
+    admin_email: str = os.getenv("ADMIN_EMAIL", "")
+    admin_password: str = os.getenv("ADMIN_PASSWORD", "")
+    admin_name: str = os.getenv("ADMIN_NAME", "Admin")
+
     # --- AI ---
     llm_provider: str = os.getenv("LLM_PROVIDER", "anthropic")   # anthropic | groq | none
     anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "")

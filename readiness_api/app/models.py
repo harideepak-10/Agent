@@ -16,6 +16,24 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class Role(str, enum.Enum):
+    admin = "admin"          # everything, including users
+    manager = "manager"      # approves purchases, manages vendors & catalog
+    inspector = "inspector"  # properties (read), inspections
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    email: Mapped[str] = mapped_column(String(200), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(300))
+    role: Mapped[Role] = mapped_column(Enum(Role), default=Role.inspector)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
 class PropertyStage(str, enum.Enum):
     awaiting_inspection = "awaiting_inspection"   # no submitted inspection yet
     gaps_found = "gaps_found"                     # open findings not yet in a purchase request

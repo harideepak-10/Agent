@@ -7,12 +7,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..deps import get_property, require_api_key
+from ..deps import get_property, anyone, staff
 from ..models import Finding, FindingReason, FindingStatus, Property
 from ..schemas import FindingCreate, FindingOut, FindingUpdate
 from ..services import stage
 
-router = APIRouter(tags=["Findings"], dependencies=[Depends(require_api_key)])
+router = APIRouter(tags=["Findings"], dependencies=[Depends(anyone)])
 
 
 @router.get("/properties/{property_id}/findings", response_model=list[FindingOut],
@@ -28,7 +28,7 @@ def list_findings(status: Optional[FindingStatus] = None, include_dismissed: boo
 
 
 @router.post("/properties/{property_id}/findings", response_model=FindingOut, status_code=201,
-             summary="Add something to buy by hand")
+             summary="Add something to buy by hand", dependencies=[Depends(staff)])
 def add_finding(body: FindingCreate, prop: Property = Depends(get_property), db: Session = Depends(get_db)):
     f = Finding(property_id=prop.id, name=body.name, category=body.category, catalog_item_id=body.catalog_item_id,
                 required_qty=body.shortfall_qty, usable_qty=0, shortfall_qty=body.shortfall_qty,
@@ -41,7 +41,7 @@ def add_finding(body: FindingCreate, prop: Property = Depends(get_property), db:
     return f
 
 
-@router.patch("/findings/{finding_id}", response_model=FindingOut)
+@router.patch("/findings/{finding_id}", response_model=FindingOut, dependencies=[Depends(staff)])
 def update_finding(finding_id: int, body: FindingUpdate, db: Session = Depends(get_db)):
     f = db.get(Finding, finding_id)
     if not f:

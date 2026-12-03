@@ -9,8 +9,8 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
-from ..deps import get_pr, get_property, get_vendor, pr_out, require_api_key
-from ..models import Finding, PRStatus, Property, PurchaseRequest, Vendor
+from ..deps import get_pr, get_property, get_vendor, pr_out, anyone, staff
+from ..models import Finding, PRStatus, Property, PurchaseRequest, User, Vendor
 from ..schemas import (
     ApproveIn, AutoPurchaseOut, FindingOut, PurchaseRequestCreate, PurchaseRequestOut, QuoteIn, RejectIn,
     StatusUpdateIn, StoreWebhookIn,
@@ -19,7 +19,7 @@ from ..services import procurement, stage
 from ..services.procurement import ProcurementError
 from ..stores import StoreError
 
-router = APIRouter(tags=["Purchasing"], dependencies=[Depends(require_api_key)])
+router = APIRouter(tags=["Purchasing"], dependencies=[Depends(anyone)])
 webhooks = APIRouter(tags=["Webhooks"])
 
 
@@ -54,20 +54,22 @@ def list_requests(status: Optional[PRStatus] = None, property_id: Optional[int] 
 
 @router.post("/properties/{property_id}/purchase-requests", response_model=PurchaseRequestOut, status_code=201,
              summary="Create a request for chosen findings and vendor")
-def create_request(body: PurchaseRequestCreate, prop: Property = Depends(get_property), db: Session = Depends(get_db)):
+def create_request(body: PurchaseRequestCreate, prop: Property = Depends(get_property), db: Session = Depends(get_db),
+                   user: User = Depends(staff)):
     vendor = db.get(Vendor, body.vendor_id)
     if not vendor:
         raise HTTPException(404, "Vendor not found")
     findings = db.scalars(select(Finding).where(Finding.id.in_(body.finding_ids))).all()
     if len(findings) != len(set(body.finding_ids)):
         raise HTTPException(404, "Some findings were not found")
-    pr = _guard(procurement.create_request, db, prop, vendor, findings, body.requested_by, body.needed_by, body.notes)
+    pr = _guard(procurement.create_request, db, prop, vendor, findings, body.requested_by or user.name,
+                body.needed_by, body.notes)
     return _done(db, pr)
 
 
 @router.post("/properties/{property_id}/purchase-requests/auto", response_model=AutoPurchaseOut, status_code=201,
              summary="Group all open findings by the best vendor for each category")
-def auto_requests(prop: Property = Depends(get_property), db: Session = Depends(get_db)):
+def auto_requests(prop: Property = Depends(get_property), db: Session = Depends(get_db), _: User = Depends(staff)):
     created, unassigned = procurement.auto_requests(db, prop, requested_by="agent")
     stage.recompute(db, prop)
     db.commit()
@@ -82,48 +84,54 @@ def read_request(pr: PurchaseRequest = Depends(get_pr)):
 
 @router.post("/purchase-requests/{request_id}/approve", response_model=PurchaseRequestOut,
              summary="Approve: sends to the vendor or places the online order (also approves a quote under review)")
-def approve(body: ApproveIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
-    _guard(procurement.approve, db, pr, body.approved_by)
+def approve(body: ApproveIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
+            user: User = Depends(staff)):
+    _guard(procurement.approve, db, pr, body.approved_by or user.name)
     return _done(db, pr)
 
 
 @router.post("/purchase-requests/{request_id}/reject", response_model=PurchaseRequestOut)
-def reject(body: RejectIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
-    _guard(procurement.reject, pr, body.rejected_by, body.reason)
+def reject(body: RejectIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
+           user: User = Depends(staff)):
+    _guard(procurement.reject, pr, body.rejected_by or user.name, body.reason)
     return _done(db, pr)
 
 
 @router.post("/purchase-requests/{request_id}/cancel", response_model=PurchaseRequestOut)
-def cancel(body: RejectIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
-    _guard(procurement.cancel, pr, f"team:{body.rejected_by}", body.reason)
+def cancel(body: RejectIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
+           user: User = Depends(staff)):
+    _guard(procurement.cancel, pr, f"team:{body.rejected_by or user.name}", body.reason)
     return _done(db, pr)
 
 
 @router.post("/purchase-requests/{request_id}/resend", response_model=PurchaseRequestOut,
              summary="Send again (e.g. after fixing email / WhatsApp settings)")
-def resend(body: ApproveIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
-    _guard(procurement.resend, pr, f"team:{body.approved_by}")
+def resend(body: ApproveIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
+           user: User = Depends(staff)):
+    _guard(procurement.resend, pr, f"team:{body.approved_by or user.name}")
     return _done(db, pr)
 
 
 @router.post("/purchase-requests/{request_id}/quote", response_model=PurchaseRequestOut,
              summary="Enter the vendor's quote yourself (e.g. they replied by phone)")
-def team_quote(body: QuoteIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
-    _guard(procurement.apply_quote, pr, [l.model_dump() for l in body.lines], body.eta, body.note, "team")
+def team_quote(body: QuoteIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
+               user: User = Depends(staff)):
+    _guard(procurement.apply_quote, pr, [l.model_dump() for l in body.lines], body.eta, body.note, f"team:{user.name}")
     return _done(db, pr)
 
 
 @router.post("/purchase-requests/{request_id}/status", response_model=PurchaseRequestOut,
              summary="Update delivery progress: confirmed → dispatched → delivered → installed")
-def update_status(body: StatusUpdateIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
-    _guard(procurement.update_status, pr, body.status, f"team:{body.actor}", body.carrier, body.tracking_number,
+def update_status(body: StatusUpdateIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
+                  user: User = Depends(staff)):
+    _guard(procurement.update_status, pr, body.status, f"team:{body.actor or user.name}", body.carrier, body.tracking_number,
            body.tracking_url, body.eta, body.note)
     return _done(db, pr)
 
 
 @router.post("/purchase-requests/{request_id}/refresh", response_model=PurchaseRequestOut,
              summary="Online-store orders: fetch the latest status from the store")
-def refresh(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+def refresh(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db), _: User = Depends(staff)):
     _guard(procurement.refresh_from_store, pr)
     return _done(db, pr)
 

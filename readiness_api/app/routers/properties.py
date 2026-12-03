@@ -11,15 +11,15 @@ from sqlalchemy.orm import Session
 from ..catalog import required_qty
 from ..config import settings
 from ..db import get_db
-from ..deps import get_property, require_api_key
+from ..deps import get_property, anyone, staff
 from ..models import CatalogItem, Finding, FindingStatus, Inspection, Property, PropertyStage, PurchaseRequest
 from ..schemas import ChecklistLine, PropertyCreate, PropertyOut, PropertyUpdate, ReadinessOut
 from ..services import stage
 
-router = APIRouter(prefix="/properties", tags=["Properties"], dependencies=[Depends(require_api_key)])
+router = APIRouter(prefix="/properties", tags=["Properties"], dependencies=[Depends(anyone)])
 
 
-@router.post("", response_model=PropertyOut, status_code=201)
+@router.post("", response_model=PropertyOut, status_code=201, dependencies=[Depends(staff)])
 def create_property(body: PropertyCreate, db: Session = Depends(get_db)):
     prop = Property(**body.model_dump(exclude_none=True))
     db.add(prop)
@@ -50,7 +50,7 @@ def read_property(prop: Property = Depends(get_property)):
     return prop
 
 
-@router.patch("/{property_id}", response_model=PropertyOut)
+@router.patch("/{property_id}", response_model=PropertyOut, dependencies=[Depends(staff)])
 def update_property(body: PropertyUpdate, prop: Property = Depends(get_property), db: Session = Depends(get_db)):
     for k, v in body.model_dump(exclude_unset=True).items():
         setattr(prop, k, v)
@@ -58,7 +58,7 @@ def update_property(body: PropertyUpdate, prop: Property = Depends(get_property)
     return prop
 
 
-@router.delete("/{property_id}", status_code=204)
+@router.delete("/{property_id}", status_code=204, dependencies=[Depends(staff)])
 def delete_property(prop: Property = Depends(get_property), db: Session = Depends(get_db)):
     db.delete(prop)
     db.commit()

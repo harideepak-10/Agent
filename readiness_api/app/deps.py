@@ -7,22 +7,44 @@ import logging
 from fastapi import Depends, Header, HTTPException, status
 from sqlalchemy.orm import Session
 
+from .auth import decode_token
 from .config import settings
 from .db import get_db
-from .models import Inspection, Property, PurchaseRequest, Vendor
+from .models import Inspection, Property, PurchaseRequest, Role, User, Vendor
 from .schemas import PurchaseRequestOut
 from .services.procurement import vendor_link
 
 log = logging.getLogger(__name__)
-if not settings.api_keys:
-    log.warning("API_KEYS is empty — the API is open. Set API_KEYS before going live.")
+if settings.jwt_secret == "dev-only-change-me":
+    log.warning("JWT_SECRET is not set — using an insecure development secret.")
 
 
-def require_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
-    if not settings.api_keys:
-        return
-    if not x_api_key or not any(hmac.compare_digest(x_api_key, k) for k in settings.api_keys):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing or invalid X-API-Key")
+def current_user(authorization: str | None = Header(default=None),
+                 x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+                 db: Session = Depends(get_db)) -> User:
+    """Logged-in user (Bearer token from /auth/login), or an integration using X-API-Key."""
+    if authorization and authorization.lower().startswith("bearer "):
+        uid = decode_token(authorization[7:].strip())
+        user = db.get(User, uid) if uid else None
+        if user and user.active:
+            return user
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Your session has expired. Please sign in again.")
+    if x_api_key and settings.api_keys and any(hmac.compare_digest(x_api_key, k) for k in settings.api_keys):
+        return User(id=0, name="API integration", email="api@local", password_hash="", role=Role.admin, active=True)
+    raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Please sign in.")
+
+
+def require_roles(*roles: Role):
+    def check(user: User = Depends(current_user)) -> User:
+        if user.role not in roles:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "You don't have permission to do this.")
+        return user
+    return check
+
+
+staff = require_roles(Role.admin, Role.manager)            # approvals, vendors, catalog
+anyone = current_user                                       # any signed-in user
+admin_only = require_roles(Role.admin)
 
 
 def get_property(property_id: int, db: Session = Depends(get_db)) -> Property:

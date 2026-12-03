@@ -8,6 +8,9 @@ os.environ["API_KEYS"] = "test-key"
 os.environ["LLM_PROVIDER"] = "none"
 os.environ["STORE_WEBHOOK_SECRET"] = "whsec"
 os.environ["PUBLIC_BASE_URL"] = "https://api.example.com"
+os.environ["ADMIN_EMAIL"] = "admin@example.com"
+os.environ["ADMIN_PASSWORD"] = "admin-pass-123"
+os.environ["JWT_SECRET"] = "test-secret-that-is-long-enough-for-hs256"
 
 import pytest
 from fastapi.testclient import TestClient

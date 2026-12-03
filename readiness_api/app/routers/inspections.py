@@ -10,16 +10,16 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
-from ..deps import get_inspection, get_property, pr_out, require_api_key
+from ..deps import get_inspection, get_property, pr_out, anyone, staff
 from ..llm import get_llm
-from ..models import CatalogItem, Condition, Inspection, InspectionItem, InspectionPhoto, Property
+from ..models import CatalogItem, Condition, Inspection, InspectionItem, InspectionPhoto, Property, User
 from ..schemas import (
     AnalysisOut, FindingOut, InspectionCreate, InspectionItemIn, InspectionItemOut, InspectionOut, PhotoOut,
 )
 from ..services import procurement, stage
 from ..services.analysis import analyse
 
-router = APIRouter(tags=["Inspections"], dependencies=[Depends(require_api_key)])
+router = APIRouter(tags=["Inspections"], dependencies=[Depends(anyone)])
 
 ALLOWED_PHOTO = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/heic": ".heic"}
 
@@ -67,8 +67,9 @@ def _run_analysis(db: Session, insp: Inspection) -> AnalysisOut:
 
 @router.post("/properties/{property_id}/inspections", response_model=InspectionOut, status_code=201,
              summary="Record an inspection (set submit=true to analyse straight away)")
-def create_inspection(body: InspectionCreate, prop: Property = Depends(get_property), db: Session = Depends(get_db)):
-    insp = Inspection(property=prop, inspector_name=body.inspector_name, general_notes=body.general_notes)
+def create_inspection(body: InspectionCreate, prop: Property = Depends(get_property), db: Session = Depends(get_db),
+                      user: User = Depends(anyone)):
+    insp = Inspection(property=prop, inspector_name=body.inspector_name or user.name, general_notes=body.general_notes)
     if body.inspected_at:
         insp.inspected_at = body.inspected_at
     seen = set()

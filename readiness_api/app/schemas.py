@@ -118,7 +118,7 @@ class InspectionItemIn(BaseModel):
 
 
 class InspectionCreate(BaseModel):
-    inspector_name: str
+    inspector_name: Optional[str] = Field(None, description="Defaults to the signed-in user")
     inspected_at: Optional[datetime] = None
     general_notes: Optional[str] = Field(None, description="Anything else the inspector noticed. The AI reads this.")
     items: list[InspectionItemIn] = []
@@ -290,7 +290,7 @@ class PurchaseRequestCreate(BaseModel):
     finding_ids: list[int] = Field(..., min_length=1)
     needed_by: Optional[datetime] = None
     notes: Optional[str] = None
-    requested_by: str = "team"
+    requested_by: Optional[str] = None
 
 
 class AutoPurchaseOut(BaseModel):
@@ -299,11 +299,11 @@ class AutoPurchaseOut(BaseModel):
 
 
 class ApproveIn(BaseModel):
-    approved_by: str
+    approved_by: Optional[str] = Field(None, description="Defaults to the signed-in user")
 
 
 class RejectIn(BaseModel):
-    rejected_by: str
+    rejected_by: Optional[str] = Field(None, description="Defaults to the signed-in user")
     reason: Optional[str] = None
 
 
@@ -327,7 +327,7 @@ class StatusUpdateIn(BaseModel):
     tracking_url: Optional[str] = None
     eta: Optional[str] = None
     note: Optional[str] = None
-    actor: str = "team"
+    actor: Optional[str] = Field(None, description="Defaults to the signed-in user")
 
 
 class StoreWebhookIn(BaseModel):

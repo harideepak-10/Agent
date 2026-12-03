@@ -6,11 +6,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..deps import require_api_key
+from ..deps import anyone, staff
 from ..models import CatalogItem
 from ..schemas import CatalogItemIn, CatalogItemOut, CatalogItemUpdate
 
-router = APIRouter(prefix="/catalog", tags=["Catalog"], dependencies=[Depends(require_api_key)])
+router = APIRouter(prefix="/catalog", tags=["Catalog"], dependencies=[Depends(anyone)])
 
 
 @router.get("", response_model=list[CatalogItemOut])
@@ -21,7 +21,7 @@ def list_items(include_inactive: bool = False, db: Session = Depends(get_db)):
     return db.scalars(stmt).all()
 
 
-@router.post("", response_model=CatalogItemOut, status_code=201)
+@router.post("", response_model=CatalogItemOut, status_code=201, dependencies=[Depends(staff)])
 def create_item(body: CatalogItemIn, db: Session = Depends(get_db)):
     item = CatalogItem(**body.model_dump())
     db.add(item)
@@ -33,7 +33,7 @@ def create_item(body: CatalogItemIn, db: Session = Depends(get_db)):
     return item
 
 
-@router.patch("/{item_id}", response_model=CatalogItemOut)
+@router.patch("/{item_id}", response_model=CatalogItemOut, dependencies=[Depends(staff)])
 def update_item(item_id: int, body: CatalogItemUpdate, db: Session = Depends(get_db)):
     item = db.get(CatalogItem, item_id)
     if not item:
@@ -44,7 +44,7 @@ def update_item(item_id: int, body: CatalogItemUpdate, db: Session = Depends(get
     return item
 
 
-@router.delete("/{item_id}", status_code=204, summary="Deactivate (kept for history)")
+@router.delete("/{item_id}", status_code=204, summary="Deactivate (kept for history)", dependencies=[Depends(staff)])
 def deactivate_item(item_id: int, db: Session = Depends(get_db)):
     item = db.get(CatalogItem, item_id)
     if not item:
