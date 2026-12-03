@@ -103,7 +103,7 @@ function render() {
     $("lines").innerHTML = data.lines.map((l) => `
       <div class="line" data-id="${l.id}" data-qty="${l.qty}">
         <div class="name"><strong>${esc(l.name)}</strong><div class="muted">${l.qty} ${esc(l.unit)}</div></div>
-        <input type="number" min="0" step="0.01" inputmode="decimal" placeholder="Price per unit" aria-label="Price per unit for ${esc(l.name)}" ${l.unit_price != null ? `value="${l.unit_price}"` : ""}>
+        <input type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="Price per unit" aria-label="Price per unit for ${esc(l.name)}" ${l.unit_price != null ? `value="${l.unit_price}"` : ""}>
         <select aria-label="Availability"><option value="1">Available</option><option value="0">Not available</option></select>
       </div>`).join("");
     const recalc = () => {
@@ -138,6 +138,7 @@ $("quoteForm").onsubmit = async (e) => {
     const available = row.querySelector("select").value === "1";
     const price = row.querySelector("input").value;
     if (available && price === "") return err("Enter a price for every available item.");
+    if (available && Number(price) <= 0) return err("Prices must be above 0. Mark the item as not available instead.");
     lines.push({ line_id: Number(row.dataset.id), available, unit_price: available ? Number(price) : null });
   }
   try {

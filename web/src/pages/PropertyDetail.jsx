@@ -72,7 +72,7 @@ export default function PropertyDetail() {
         <Field name="name" label="Item" required wide />
         <Field name="category" label="Category" value="General" required />
         <Field name="shortfall_qty" label="Quantity" type="number" min={1} value={1} required />
-        <Field name="unit_price_estimate" label="Estimated price each" type="number" min={0} value={0} />
+        <Field name="unit_price_estimate" label="Estimated price each" type="number" min={0.01} step="0.01" required />
         <Field name="detail" label="Why" type="textarea" wide />
       </div>
     </Modal>

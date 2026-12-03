@@ -71,7 +71,7 @@ class CatalogItemIn(BaseModel):
     qty: float = 1
     condition_field: Optional[str] = Field(None, description="Property field that must match, e.g. has_kitchen")
     condition_value: Optional[bool] = None
-    unit_price_estimate: float = 0
+    unit_price_estimate: float = Field(..., gt=0, description="Estimated price for one unit; must be above 0")
     store_sku: Optional[str] = None
     description: Optional[str] = None
     active: bool = True
@@ -85,7 +85,7 @@ class CatalogItemUpdate(BaseModel):
     qty: Optional[float] = None
     condition_field: Optional[str] = None
     condition_value: Optional[bool] = None
-    unit_price_estimate: Optional[float] = None
+    unit_price_estimate: Optional[float] = Field(None, gt=0)
     store_sku: Optional[str] = None
     description: Optional[str] = None
     active: Optional[bool] = None
@@ -182,13 +182,13 @@ class FindingCreate(BaseModel):
     category: str = "General"
     shortfall_qty: float = Field(..., gt=0)
     catalog_item_id: Optional[int] = None
-    unit_price_estimate: float = 0
+    unit_price_estimate: float = Field(..., gt=0, description="Estimated price for one unit; must be above 0")
     detail: Optional[str] = None
 
 
 class FindingUpdate(BaseModel):
     shortfall_qty: Optional[float] = Field(None, gt=0)
-    unit_price_estimate: Optional[float] = None
+    unit_price_estimate: Optional[float] = Field(None, gt=0)
     status: Optional[FindingStatus] = Field(None, description="Use 'dismissed' to drop a finding")
     detail: Optional[str] = None
 
@@ -309,7 +309,7 @@ class RejectIn(BaseModel):
 
 class QuoteLineIn(BaseModel):
     line_id: int
-    unit_price: Optional[float] = Field(None, ge=0)
+    unit_price: Optional[float] = Field(None, gt=0, description="Price for one unit; must be above 0")
     available: bool = True
     note: Optional[str] = None
 

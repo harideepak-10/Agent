@@ -27,7 +27,7 @@ export default function Catalog() {
         <Field name="qty" label="Quantity" type="number" step="0.5" min={0} value={i.qty ?? 1} />
         <Field name="condition_field" label="Only when" value={i.condition_field || ""} options={[["", "Always"], ["has_kitchen", "Property has a kitchen"], ["self_checkin", "Self check-in"]]} />
         <Field name="condition_value" label="…is" value={i.condition_value === false ? "false" : "true"} options={[["true", "Yes"], ["false", "No"]]} />
-        <Field name="unit_price_estimate" label="Estimated price each" type="number" min={0} value={i.unit_price_estimate ?? 0} />
+        <Field name="unit_price_estimate" label="Estimated price each" type="number" min={0.01} step="0.01" value={i.unit_price_estimate || ""} required />
         <Field name="store_sku" label="Online store SKU" value={i.store_sku} />
         <div><Check name="active" label="Active" checked={i.active ?? true} /></div>
         <Field name="description" label="Description" type="textarea" value={i.description} wide />

@@ -252,6 +252,8 @@ def apply_quote(pr: PurchaseRequest, lines: list[dict], eta: Optional[str], note
         line.note = q.get("note")
         if line.available and line.unit_price_quoted is None:
             raise ProcurementError(f"Price missing for {line.name}")
+        if line.available and line.unit_price_quoted <= 0:
+            raise ProcurementError(f"Price for {line.name} must be above 0")
     missing = [l.name for l in pr.lines if l.available is None]
     if missing:
         raise ProcurementError(f"Quote needs every line; missing: {', '.join(missing)}")

@@ -54,6 +54,7 @@ export default function PrCard({ pr, onChange, showProperty = false }) {
           const available = fd.get(`a_${l.id}`) === "1";
           const price = fd.get(`p_${l.id}`);
           if (available && price === "") throw new Error(`Enter a price for ${l.name}`);
+          if (available && Number(price) <= 0) throw new Error(`Price for ${l.name} must be above 0, or mark it not available`);
           return { line_id: l.id, available, unit_price: available ? Number(price) : null };
         });
         const out = await post(`/purchase-requests/${pr.id}/quote`, { lines, eta: fd.get("eta") || null, note: fd.get("note") || null });
@@ -63,7 +64,7 @@ export default function PrCard({ pr, onChange, showProperty = false }) {
         <thead><tr><th>Item</th><th className="num">Qty</th><th>Price each</th><th>Available</th></tr></thead>
         <tbody>{pr.lines.map((l) => (
           <tr key={l.id}><td>{l.name}<div className="muted">Estimate {money(l.unit_price_estimate, cur)}</div></td><td className="num">{qty(l.qty)}</td>
-            <td><input name={`p_${l.id}`} type="number" min="0" step="0.01" defaultValue={l.unit_price_quoted ?? ""} aria-label={`Price for ${l.name}`} /></td>
+            <td><input name={`p_${l.id}`} type="number" min="0.01" step="0.01" defaultValue={l.unit_price_quoted ?? ""} aria-label={`Price for ${l.name}`} /></td>
             <td><select name={`a_${l.id}`} defaultValue={l.available === false ? "0" : "1"}><option value="1">Yes</option><option value="0">No</option></select></td></tr>))}
         </tbody></table></div>
       <div className="grid"><Field name="eta" label="Expected delivery" type="date" /><Field name="note" label="Note" /></div>

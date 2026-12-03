@@ -199,3 +199,21 @@ def test_photo_upload(client):
     assert r.status_code == 201 and r.json()["url"].startswith("https://api.example.com/media/")
     assert client.post(f"/inspections/{insp['id']}/photos",
                        files={"file": ("a.txt", b"hi", "text/plain")}).status_code == 415
+
+
+def test_prices_must_be_above_zero(client, sent):
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    client.post("/vendors", json={"name": "Shop", "email": "s@example.com", "categories": ["*"]})
+    cl = checklist(client, pid)
+    client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True,
+               "items": full_inspection(cl, kettle=(0, 0))})
+    pr = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
+    pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={}).json()
+    line = pr["lines"][0]["id"]
+    assert client.post(f"/purchase-requests/{pr['id']}/quote", json={"lines": [{"line_id": line, "unit_price": 0}]}).status_code == 422
+    token = pr["vendor_link"].rsplit("/", 1)[1]
+    assert client.post(f"/vendor/r/{token}/quote", json={"lines": [{"line_id": line, "unit_price": -5}]}).status_code == 422
+    # marking it unavailable without a price is still fine
+    assert client.post(f"/vendor/r/{token}/quote", json={"lines": [{"line_id": line, "available": False}]}).status_code == 200
+    assert client.post("/catalog", json={"key": "x", "name": "X", "category": "General", "unit_price_estimate": 0}).status_code == 422
+    assert client.post(f"/properties/{pid}/findings", json={"name": "Lamp", "shortfall_qty": 1, "unit_price_estimate": 0}).status_code == 422
