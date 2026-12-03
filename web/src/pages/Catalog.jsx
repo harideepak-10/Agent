@@ -32,7 +32,7 @@ export default function Catalog() {
         <Field name="unit" label="Unit" value={i.unit || "pcs"} />
         <Field name="qty_rule" label="How many" value={i.qty_rule || "fixed"} options={RULES} />
         <Field name="qty" label="Quantity" type="number" step="0.5" min={0} value={i.qty ?? 1} />
-        <Field name="unit_price_estimate" label="Estimated price each" type="number" min={0.01} step="0.01" value={i.unit_price_estimate || ""} required />
+        <Field name="unit_price_estimate" label="Price each (what vendors are asked to supply it at)" type="number" min={0.01} step="0.01" value={i.unit_price_estimate || ""} required />
         <Field name="store_sku" label="Online store SKU" value={i.store_sku} />
         <Field name="description" label="Description" type="textarea" value={i.description} wide />
       </div>

@@ -38,8 +38,8 @@ export default function PropertyDetail() {
   const autoRequests = async () => {
     try {
       const res = await post(`/properties/${id}/purchase-requests/auto`);
-      if (res.created.length) toast(`${res.created.length} purchase request(s) created. They need approval.`);
-      if (res.unassigned_findings.length) toast(`${res.unassigned_findings.length} item(s) have no vendor for their category. Add a vendor.`, "error");
+      if (res.created.length) toast("Buying plan created. It needs approval in Purchases.");
+      if (res.unassigned_findings.length) toast(`${res.unassigned_findings.length} item(s) have no price yet. Set a price on them first.`, "error");
       reload();
     } catch (e) { toast(e.message, "error"); }
   };
@@ -52,7 +52,8 @@ export default function PropertyDetail() {
           <td><strong>{f.name}</strong>{f.source === "ai" && <> <span className="chip ai">AI</span></>}</td>
           <td>{f.category}</td><td className="num">{qty(f.shortfall_qty)}</td>
           <td className="muted">{f.detail || words(f.reason)}</td>
-          <td className="num">{f.unit_price_estimate ? money(f.unit_price_estimate, cur) : "—"}</td>
+          <td className="num">{f.unit_price_estimate ? money(f.unit_price_estimate, cur)
+            : actions && f.status === "open" ? <button className="btn ghost sm" onClick={() => setPrice(f)}>Set price</button> : "—"}</td>
           <td><FindingChip status={f.status} /></td>
           {actions && <td>{f.status === "open" ? <button className="btn ghost sm" onClick={() => setFinding(f.id, "dismissed")}>Dismiss</button>
             : f.status === "dismissed" ? <button className="btn ghost sm" onClick={() => setFinding(f.id, "open")}>Reopen</button> : null}</td>}
@@ -64,6 +65,18 @@ export default function PropertyDetail() {
     catch (e) { toast(e.message, "error"); }
   };
 
+  const setPrice = (f) => open((close) => (
+    <Modal title={`Price for ${f.name}`} ok="Save price" onClose={close}
+      text="This is the price vendors are asked to supply it at, and the most it may cost online."
+      onSubmit={async (fd) => {
+        const v = Number(fd.get("price"));
+        if (!(v > 0)) throw new Error("Price must be above 0");
+        await patch(`/findings/${f.id}`, { unit_price_estimate: v }); toast("Price saved"); reload();
+      }}>
+      <Field name="price" label="Price each" type="number" min={0.01} step="0.01" required />
+    </Modal>
+  ));
+
   const addFinding = () => open((close) => (
     <Modal title="Add an item to buy" ok="Add item" onClose={close} onSubmit={async (fd) => {
       await post(`/properties/${id}/findings`, formToObject(fd, { numbers: ["shortfall_qty", "unit_price_estimate"] }));
@@ -73,7 +86,7 @@ export default function PropertyDetail() {
         <Field name="name" label="Item" required wide />
         <Field name="category" label="Category" value="General" required />
         <Field name="shortfall_qty" label="Quantity" type="number" min={1} value={1} required />
-        <Field name="unit_price_estimate" label="Estimated price each" type="number" min={0.01} step="0.01" required />
+        <Field name="unit_price_estimate" label="Price each" type="number" min={0.01} step="0.01" required />
         <Field name="detail" label="Why" type="textarea" wide />
       </div>
     </Modal>
@@ -126,7 +139,7 @@ export default function PropertyDetail() {
         </div>
         {last?.ai_summary && <div className="panel"><h2>Inspection summary</h2><p>{last.ai_summary}</p></div>}
         <div className="panel">
-          <div className="panel-head"><h2>Still needed</h2>{staff && openF.length > 0 && <button className="btn primary sm" onClick={autoRequests}>Create purchase requests</button>}</div>
+          <div className="panel-head"><h2>Still needed</h2>{staff && openF.length > 0 && <button className="btn primary sm" onClick={autoRequests}>Create buying plan</button>}</div>
           {outstanding.length ? findingsTable(outstanding, false)
             : <p className="muted">{inspections.length ? "Nothing outstanding." : <>No inspection yet. <Link to={`/properties/${id}/inspect`}>Start one</Link>.</>}</p>}
         </div>
@@ -136,7 +149,7 @@ export default function PropertyDetail() {
         <div className="panel">
           <div className="panel-head"><h2>Needs buying</h2>
             {staff && <div className="pr-actions"><button className="btn ghost sm" onClick={addFinding}>Add item by hand</button>
-              {openF.length > 0 && <button className="btn primary sm" onClick={autoRequests}>Create purchase requests</button>}</div>}</div>
+              {openF.length > 0 && <button className="btn primary sm" onClick={autoRequests}>Create buying plan</button>}</div>}</div>
           {findings.length ? findingsTable(findings, staff) : <p className="muted">Nothing yet. Items appear after an inspection is submitted.</p>}
         </div>
       )}

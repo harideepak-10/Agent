@@ -1,95 +1,137 @@
-"""Quote comparison across vendors, online prices, choosing a vendor, catalog delete."""
+"""Fixed catalog prices: online when same or cheaper, otherwise first vendor to accept. Catalog delete."""
 from app.llm import AnthropicClient
-from app.services import compare
 from tests.test_flow import VILLA, checklist, full_inspection
 
 
-def setup(client):
+class FakeClaude(AnthropicClient):
+    """Kettle catalog price is 1300: Amazon has it for 899. Iron (catalog 2200) is dearer online."""
+    calls = 0
+
+    def __init__(self):
+        pass
+
+    def search_json(self, system, user, domains, max_uses=10):
+        FakeClaude.calls += 1
+        assert "amazon.in" in domains
+        return {"items": [
+            {"name": "Electric kettle", "store": "Amazon", "title": "1.5L kettle", "price": 899, "url": "https://www.amazon.in/dp/X"},
+            {"name": "Iron and board", "store": "Flipkart", "price": 3100, "url": "https://www.flipkart.com/p/Y"},
+            {"name": "Nonsense", "price": 0}]}
+
+
+def fake_ai(monkeypatch):
+    import app.services.compare as cm
+    FakeClaude.calls = 0
+    monkeypatch.setattr(cm, "get_llm", lambda: FakeClaude())
+
+
+def setup(client, vendors=("Goa Home Supplies", "Panjim Traders")):
     pid = client.post("/properties", json=VILLA).json()["id"]
-    a = client.post("/vendors", json={"name": "Goa Home Supplies", "email": "a@example.com", "cities": ["Goa"]}).json()
-    b = client.post("/vendors", json={"name": "Panjim Traders", "email": "b@example.com", "cities": ["Goa"]}).json()
+    for i, name in enumerate(vendors):
+        client.post("/vendors", json={"name": name, "email": f"v{i}@example.com", "cities": ["Goa"]})
     client.post("/vendors", json={"name": "Mumbai Mart", "email": "c@example.com", "cities": ["Mumbai"]})  # other city
     cl = checklist(client, pid)
     client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True,
                "items": full_inspection(cl, kettle=(0, 0), iron=(0, 0))})
-    return pid, a, b
+    return pid
 
 
-def quote(client, pr, prices):
-    lines = [{"line_id": l["id"], **({"unit_price": prices[l["name"]]} if prices.get(l["name"]) else {"available": False})}
-             for l in pr["lines"]]
-    token = pr["vendor_link"].rsplit("/", 1)[1]
-    return client.post(f"/vendor/r/{token}/quote", json={"lines": lines}).json()
+def by_vendor(client, pid):
+    return {p["vendor_name"]: p for p in client.get("/purchase-requests", params={"property_id": pid}).json()}
 
 
-def test_compare_and_choose(client, sent):
-    pid, a, b = setup(client)
-    prs = client.get("/purchase-requests", params={"property_id": pid}).json()
+def token(pr):
+    return pr["vendor_link"].rsplit("/", 1)[1]
+
+
+def findings(client, pid):
+    return {f["name"]: f["status"] for f in client.get(f"/properties/{pid}/findings").json()}
+
+
+def test_online_when_cheaper_rest_to_vendors_first_to_accept(client, sent, monkeypatch):
+    fake_ai(monkeypatch)
+    pid = setup(client)
+    prs = list(by_vendor(client, pid).values())
     assert len(prs) == 2 and len({p["group_id"] for p in prs}) == 1          # Mumbai Mart not asked
-    assert sorted(prs[0]["group_vendors"]) == ["Goa Home Supplies", "Panjim Traders"]
-    assert prs[0]["vendor_email"] in ("a@example.com", "b@example.com")
+    assert all(p["status"] == "pending_approval" for p in prs) and not sent
 
-    # one approval sends to both
+    # one approval: kettle cheaper online -> buy online; iron -> vendors at catalog price
     client.post(f"/purchase-requests/{prs[0]['id']}/approve", json={})
-    prs = {p["vendor_name"]: p for p in client.get("/purchase-requests", params={"property_id": pid}).json()}
-    assert {p["status"] for p in prs.values()} == {"sent"} and len(sent) == 2
+    assert FakeClaude.calls == 1
+    prs = by_vendor(client, pid)
+    online = prs["Online (Amazon / Flipkart)"]
+    assert online["buy_online"] and online["status"] == "approved"
+    assert [l["name"] for l in online["lines"]] == ["Electric kettle"]
+    assert online["lines"][0]["buy_url"] == "https://www.amazon.in/dp/X" and online["quoted_total"] == 899
+    for v in ("Goa Home Supplies", "Panjim Traders"):
+        assert prs[v]["status"] == "sent" and [l["name"] for l in prs[v]["lines"]] == ["Iron and board"]
+    assert len(sent) == 2 and "2200" in sent[0][3] and "fixed prices" in sent[0][3]
 
-    # quotes don't auto-confirm while comparing
-    v1 = quote(client, prs["Goa Home Supplies"], {"Electric kettle": 1400, "Iron and board": 2300})
-    v2 = quote(client, prs["Panjim Traders"], {"Electric kettle": 1100})          # no iron
-    assert v1["status"] == "quote_review" and v2["status"] == "quote_review"
+    # vendor page: fixed price, no price entry
+    view = client.get(f"/vendor/r/{token(prs['Panjim Traders'])}/data").json()
+    assert view["can_accept"] and view["lines"][0]["unit_price"] == 2200
+    # online request has no vendor page
+    assert client.get(f"/vendor/r/{token(online)}/data").status_code == 404
 
-    cmp = client.get(f"/purchase-requests/{prs['Goa Home Supplies']['id']}/comparison").json()
-    assert cmp["recommendation"]["vendor"] == "Goa Home Supplies"           # only complete quote
-    kettle = next(r for r in cmp["rows"] if r["name"] == "Electric kettle")
-    assert kettle["best"]["source"] == "Panjim Traders" and kettle["estimate"] == 1300
+    # Panjim accepts first -> confirmed; Goa's request closes and Goa is told
+    line = prs["Panjim Traders"]["lines"][0]["id"]
+    view = client.post(f"/vendor/r/{token(prs['Panjim Traders'])}/accept", json={"line_ids": [line], "eta": "2026-12-10"}).json()
+    assert view["status"] == "confirmed" and view["quoted_total"] == 2200
+    goa = client.get(f"/purchase-requests/{prs['Goa Home Supplies']['id']}").json()
+    assert goa["status"] == "cancelled" and goa["lines"][0]["note"] == "Supplied by another vendor"
+    assert sent[-1][1] == "v0@example.com" and "already been supplied" in sent[-1][3]
+    # Goa is too late
+    late = client.post(f"/vendor/r/{token(goa)}/accept", json={"line_ids": [goa["lines"][0]["id"]]})
+    assert late.status_code in (404, 409)
 
-    # online prices (AI web search, faked here)
-    class FakeClaude(AnthropicClient):
-        def __init__(self): pass
-        def search_json(self, system, user, domains, max_uses=10):
-            assert "amazon.in" in domains
-            return {"items": [{"name": "Electric kettle", "store": "Amazon", "title": "1.5L kettle", "price": 899,
-                               "url": "https://www.amazon.in/dp/X"}, {"name": "Iron and board", "price": 0}]}
-    import app.services.compare as cm
-    cm_get = cm.get_llm
-    cm.get_llm = lambda: FakeClaude()
-    try:
-        cmp = client.post(f"/purchase-requests/{prs['Goa Home Supplies']['id']}/online-prices").json()
-    finally:
-        cm.get_llm = cm_get
-    kettle = next(r for r in cmp["rows"] if r["name"] == "Electric kettle")
-    assert kettle["online"]["price"] == 899 and kettle["best"]["source"] == "Amazon (online)"
-    assert cmp["recommendation"]["cheaper_online"] == ["Electric kettle"]
+    # team buys the kettle online
+    assert findings(client, pid) == {"Electric kettle": "requested", "Iron and board": "ordered"}
+    out = client.post(f"/purchase-requests/{online['id']}/bought", json={"order_id": "403-123"}).json()
+    assert out["status"] == "confirmed" and out["external_order_id"] == "403-123"
+    assert findings(client, pid) == {"Electric kettle": "ordered", "Iron and board": "ordered"}
 
-    # choose Goa Home Supplies -> confirmed; Panjim Traders closed and told
-    out = client.post(f"/purchase-requests/{prs['Goa Home Supplies']['id']}/choose", json={}).json()
-    assert out["status"] == "confirmed"
-    other = client.get(f"/purchase-requests/{prs['Panjim Traders']['id']}").json()
-    assert other["status"] == "cancelled" and "Not selected" in other["events"][-1]["note"]
-    statuses = {f["name"]: f["status"] for f in client.get(f"/properties/{pid}/findings").json()}
-    assert statuses == {"Electric kettle": "ordered", "Iron and board": "ordered"}
+    plan = client.get(f"/purchase-requests/{online['id']}/plan").json()
+    rows = {r["name"]: r for r in plan["rows"]}
+    assert rows["Electric kettle"]["source"] == "Amazon (online)" and rows["Electric kettle"]["state"] == "bought"
+    assert rows["Iron and board"]["source"] == "Panjim Traders" and rows["Iron and board"]["state"] == "ordered"
+    assert plan["online_saving"] == 401
 
 
-def test_choose_vendor_missing_item_reopens_it(client, sent):
-    pid, a, b = setup(client)
+def test_partial_accept_and_decline_reopens(client, sent):
+    pid = setup(client)        # no AI key: nothing checked online, everything to vendors
+    prs = list(by_vendor(client, pid).values())
+    client.post(f"/purchase-requests/{prs[0]['id']}/approve", json={})
+    prs = by_vendor(client, pid)
+    assert "Online (Amazon / Flipkart)" not in prs
+    goa, pan = prs["Goa Home Supplies"], prs["Panjim Traders"]
+    kettle = {l["name"]: l["id"] for l in goa["lines"]}["Electric kettle"]
+    # Goa takes the kettle only
+    client.post(f"/vendor/r/{token(goa)}/accept", json={"line_ids": [kettle]})
+    assert findings(client, pid) == {"Electric kettle": "ordered", "Iron and board": "requested"}  # Panjim may still take the iron
+    view = client.get(f"/vendor/r/{token(pan)}/data").json()
+    assert [l["name"] for l in view["lines"] if l["available"] is None] == ["Iron and board"]
+    # Panjim can't supply anything -> iron goes back on the list
+    view = client.post(f"/vendor/r/{token(pan)}/accept", json={"line_ids": []}).json()
+    assert view["status"] == "cancelled"
+    assert findings(client, pid) == {"Electric kettle": "ordered", "Iron and board": "open"}
+
+
+def test_no_vendor_buys_online_only_what_is_cheaper(client, sent, monkeypatch):
+    fake_ai(monkeypatch)
+    pid = setup(client, vendors=())
     prs = client.get("/purchase-requests", params={"property_id": pid}).json()
-    client.post(f"/purchase-requests/{prs[0]['id']}/approve", json={})
-    prs = {p["vendor_name"]: p for p in client.get("/purchase-requests", params={"property_id": pid}).json()}
-    quote(client, prs["Panjim Traders"], {"Electric kettle": 1100})
-    client.post(f"/purchase-requests/{prs['Panjim Traders']['id']}/choose", json={})
-    statuses = {f["name"]: f["status"] for f in client.get(f"/properties/{pid}/findings").json()}
-    assert statuses == {"Electric kettle": "ordered", "Iron and board": "open"}
+    assert len(prs) == 1 and prs[0]["buy_online"]
+    out = client.post(f"/purchase-requests/{prs[0]['id']}/approve", json={}).json()
+    assert out["status"] == "approved" and [l["name"] for l in out["lines"]] == ["Electric kettle"]
+    assert findings(client, pid) == {"Electric kettle": "requested", "Iron and board": "open"}
 
 
-def test_reject_whole_comparison_reopens_items(client, sent):
-    pid, a, b = setup(client)
+def test_reject_rejects_whole_plan(client, sent):
+    pid = setup(client)
     prs = client.get("/purchase-requests", params={"property_id": pid}).json()
     client.post(f"/purchase-requests/{prs[0]['id']}/reject", json={"reason": "not now"})
-    # the other vendor's request still covers the items
-    assert {f["status"] for f in client.get(f"/properties/{pid}/findings").json()} == {"requested"}
-    client.post(f"/purchase-requests/{prs[1]['id']}/reject", json={"reason": "not now"})
-    assert {f["status"] for f in client.get(f"/properties/{pid}/findings").json()} == {"open"}
+    assert {p["status"] for p in client.get("/purchase-requests", params={"property_id": pid}).json()} == {"rejected"}
+    assert set(findings(client, pid).values()) == {"open"}
 
 
 def test_catalog_delete(client):

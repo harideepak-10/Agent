@@ -16,7 +16,7 @@
   h2 { font-size:1.05rem; margin:0 0 12px; }
   .muted { color:var(--soft); font-size:.9rem; }
   .status { display:inline-block; font-weight:700; font-size:.85rem; padding:3px 10px; border-radius:99px; background:var(--tint); color:var(--teal); }
-  .line { display:grid; grid-template-columns:1fr 130px 120px; gap:10px; align-items:center; padding:10px 0; border-bottom:1px dashed var(--line); }
+  .line { display:grid; grid-template-columns:28px 1fr 110px 110px; gap:10px; align-items:center; padding:10px 0; border-bottom:1px dashed var(--line); }
   .line:last-child { border-bottom:0; }
   input, select, textarea { font:inherit; width:100%; padding:9px 10px; border:1.5px solid var(--line); border-radius:8px; }
   label { display:grid; gap:4px; font-weight:600; font-size:.88rem; margin-bottom:12px; }
@@ -25,7 +25,13 @@
   .error { background:var(--warn-t); color:var(--warn); padding:10px 12px; border-radius:8px; margin-bottom:12px; }
   .ok-box { background:var(--tint); padding:12px; border-radius:8px; margin-bottom:12px; }
   .total { display:flex; justify-content:space-between; font-weight:700; padding-top:10px; }
-  @media (max-width:560px) { .line { grid-template-columns:1fr 1fr; } .line .name { grid-column:1/-1; } }
+  .line input[type=checkbox] { width:22px; height:22px; accent-color:var(--teal); }
+  .line .num { text-align:right; }
+  .line.off { color:var(--soft); }
+  .items .line { grid-template-columns:1fr 110px 130px; }
+  button.secondary { background:#fff; color:var(--warn); border:1.5px solid var(--line); margin-top:8px; }
+  @media (max-width:560px) { .line { grid-template-columns:28px 1fr 1fr; } .line .name { grid-column:2/-1; } .line .qty { grid-column:2; }
+    .items .line { grid-template-columns:1fr auto auto; } .items .line .name { grid-column:1/-1; } }
 </style>
 </head>
 <body>
@@ -41,19 +47,20 @@
     <p id="needed" class="muted"></p>
   </section>
 
-  <section id="quoteBox" hidden>
-    <h2>Your prices and availability</h2>
-    <p class="muted">Enter the price for one unit of each item, or mark it as not available.</p>
-    <form id="quoteForm">
+  <section id="acceptBox" hidden>
+    <h2>Can you supply these at our prices?</h2>
+    <p class="muted">Prices are fixed. Untick anything you can't supply. The first supplier to accept an item gets the order for it.</p>
+    <form id="acceptForm">
       <div id="lines"></div>
-      <div class="total"><span>Total</span><span id="total">0</span></div>
+      <div class="total"><span>Your order</span><span id="total">0</span></div>
       <label style="margin-top:14px">Expected delivery date<input id="eta" type="date"></label>
       <label>Note<textarea id="note" rows="2"></textarea></label>
-      <button type="submit">Send quote</button>
+      <button type="submit" id="acceptBtn">Accept order</button>
+      <button type="button" class="secondary" id="declineBtn">I can't supply any of these</button>
     </form>
   </section>
 
-  <section id="itemsBox" hidden>
+  <section id="itemsBox" class="items" hidden>
     <h2>Items</h2>
     <div id="itemList"></div>
   </section>
@@ -74,7 +81,7 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 const base = location.pathname.replace(/\/$/, "");
-const LABEL = { sent: "Waiting for your quote", approved: "Waiting for your quote", quote_review: "Quote under review",
+const LABEL = { sent: "Waiting for you to accept", approved: "Waiting for you to accept", quote_review: "Under review",
   confirmed: "Confirmed", dispatched: "Dispatched", delivered: "Delivered", installed: "Completed",
   cancelled: "Cancelled", rejected: "Cancelled" };
 let data = null;
@@ -98,55 +105,59 @@ function render() {
   $("contact").textContent = data.site_contact?.phone ? `Site contact: ${data.site_contact.name || ""} ${data.site_contact.phone}` : "";
   $("needed").textContent = data.needed_by ? `Needed by ${new Date(data.needed_by).toLocaleDateString()}` : "";
 
-  $("quoteBox").hidden = !data.can_quote;
-  if (data.can_quote) {
-    $("lines").innerHTML = data.lines.map((l) => `
-      <div class="line" data-id="${l.id}" data-qty="${l.qty}">
-        <div class="name"><strong>${esc(l.name)}</strong><div class="muted">${l.qty} ${esc(l.unit)}</div></div>
-        <input type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="Price per unit" aria-label="Price per unit for ${esc(l.name)}" ${l.unit_price != null ? `value="${l.unit_price}"` : ""}>
-        <select aria-label="Availability"><option value="1">Available</option><option value="0">Not available</option></select>
-      </div>`).join("");
+  $("acceptBox").hidden = !data.can_accept;
+  if (data.can_accept) {
+    const open = data.lines.filter((l) => l.available === null);
+    $("lines").innerHTML = open.map((l) => `
+      <label class="line" data-id="${l.id}" data-amt="${l.qty * l.unit_price}" style="margin:0">
+        <input type="checkbox" checked aria-label="I can supply ${esc(l.name)}">
+        <div class="name"><strong>${esc(l.name)}</strong></div>
+        <div class="qty">${l.qty} ${esc(l.unit)} × ${money(l.unit_price)}</div>
+        <div class="num">${money(l.qty * l.unit_price)}</div>
+      </label>`).join("")
+      + data.lines.filter((l) => l.available === false).map((l) => `<div class="line off"><span></span>
+        <div class="name">${esc(l.name)}</div><div class="qty">${l.qty} ${esc(l.unit)}</div><div class="num">${esc(l.note || "Not needed")}</div></div>`).join("");
     const recalc = () => {
-      let t = 0;
-      document.querySelectorAll("#lines .line").forEach((row) => {
-        const avail = row.querySelector("select").value === "1";
-        row.querySelector("input").disabled = !avail;
-        if (avail) t += Number(row.querySelector("input").value || 0) * Number(row.dataset.qty);
+      let t = 0, n = 0;
+      document.querySelectorAll("#lines label.line").forEach((row) => {
+        const on = row.querySelector("input").checked;
+        row.classList.toggle("off", !on);
+        if (on) { t += Number(row.dataset.amt); n++; }
       });
       $("total").textContent = money(t);
+      $("acceptBtn").disabled = !n;
+      $("acceptBtn").textContent = n === open.length ? "Accept order" : `Accept ${n} of ${open.length} items`;
     };
-    document.querySelectorAll("#lines input, #lines select").forEach((el) => (el.oninput = recalc));
+    document.querySelectorAll("#lines input").forEach((el) => (el.onchange = recalc));
     recalc();
   }
 
-  $("itemsBox").hidden = data.can_quote;
-  $("itemList").innerHTML = data.lines.map((l) => `<div class="line"><div class="name"><strong>${esc(l.name)}</strong></div>
-    <div>${l.qty} ${esc(l.unit)}</div><div>${l.available === false ? "Not available" : l.unit_price != null ? money(l.unit_price) + " each" : ""}</div></div>`).join("")
-    + (data.quoted_total != null ? `<div class="total"><span>Total</span><span>${money(data.quoted_total)}</span></div>` : "");
+  $("itemsBox").hidden = data.can_accept;
+  const mine = data.lines.filter((l) => l.available === true);
+  $("itemList").innerHTML = data.lines.map((l) => `<div class="line ${l.available === true ? "" : "off"}"><div class="name"><strong>${esc(l.name)}</strong></div>
+    <div>${l.qty} ${esc(l.unit)}</div><div class="num">${l.available === true ? money(l.qty * l.unit_price) : esc(l.note || "")}</div></div>`).join("")
+    + (mine.length ? `<div class="total"><span>Your order</span><span>${money(data.quoted_total)}</span></div>` : "");
 
   const next = data.next_statuses || [];
-  $("statusBox").hidden = data.closed || !next.length || data.can_quote && !next.includes("confirmed");
+  $("statusBox").hidden = data.closed || data.can_accept || !next.length || data.status !== "confirmed" && data.status !== "dispatched";
   $("newStatus").innerHTML = next.map((s) => `<option value="${s}">${LABEL[s]}</option>`).join("");
   $("carrier").value = data.carrier || "";
   $("tracking").value = data.tracking_number || "";
 }
 
-$("quoteForm").onsubmit = async (e) => {
-  e.preventDefault(); err("");
-  const lines = [];
-  for (const row of document.querySelectorAll("#lines .line")) {
-    const available = row.querySelector("select").value === "1";
-    const price = row.querySelector("input").value;
-    if (available && price === "") return err("Enter a price for every available item.");
-    if (available && Number(price) <= 0) return err("Prices must be above 0. Mark the item as not available instead.");
-    lines.push({ line_id: Number(row.dataset.id), available, unit_price: available ? Number(price) : null });
-  }
+async function accept(ids) {
+  err("");
   try {
-    data = await call("/quote", { lines, eta: $("eta").value || null, note: $("note").value.trim() || null });
+    data = await call("/accept", { line_ids: ids, eta: $("eta").value || null, note: $("note").value.trim() || null });
     render();
-    flash(data.status === "confirmed" ? "Thank you. Your quote is accepted and the order is confirmed." : "Thank you. Your quote has been sent for review.");
-  } catch (x) { err(x.message); }
+    flash(data.status === "confirmed" ? "Thank you. Your order is confirmed. Please add the dispatch details when you send it." : "Thank you for letting us know.");
+  } catch (x) { err(x.message); call("/data").then((d) => { data = d; render(); }).catch(() => {}); }
+}
+$("acceptForm").onsubmit = (e) => {
+  e.preventDefault();
+  accept([...document.querySelectorAll("#lines label.line")].filter((r) => r.querySelector("input").checked).map((r) => Number(r.dataset.id)));
 };
+$("declineBtn").onclick = () => { if (confirm("Tell us you can't supply any of these items?")) accept([]); };
 $("statusForm").onsubmit = async (e) => {
   e.preventDefault(); err("");
   try {

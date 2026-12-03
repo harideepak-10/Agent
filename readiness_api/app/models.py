@@ -256,6 +256,8 @@ class PurchaseRequest(Base):
     vendor_token: Mapped[str] = mapped_column(String(64), unique=True, default=lambda: secrets.token_urlsafe(24))
     # Requests for the same items sent to several vendors share a group, so their quotes can be compared.
     group_id: Mapped[Optional[str]] = mapped_column(String(40), index=True)
+    # Items found online at or below the catalog price: the team buys them from the product links.
+    buy_online: Mapped[bool] = mapped_column(Boolean, default=False)
     external_order_id: Mapped[Optional[str]] = mapped_column(String(100))
     carrier: Mapped[Optional[str]] = mapped_column(String(100))
     tracking_number: Mapped[Optional[str]] = mapped_column(String(100))
@@ -286,6 +288,8 @@ class PurchaseLine(Base):
     unit_price_quoted: Mapped[Optional[float]] = mapped_column(Float)
     available: Mapped[Optional[bool]] = mapped_column(Boolean)
     note: Mapped[Optional[str]] = mapped_column(String(300))
+    buy_url: Mapped[Optional[str]] = mapped_column(String(1000))      # product page, for online buys
+    buy_store: Mapped[Optional[str]] = mapped_column(String(60))
 
     request: Mapped[PurchaseRequest] = relationship(back_populates="lines")
     finding: Mapped[Optional[Finding]] = relationship()

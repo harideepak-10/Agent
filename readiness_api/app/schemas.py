@@ -251,6 +251,8 @@ class PurchaseLineOut(ORM):
     unit_price_quoted: Optional[float]
     available: Optional[bool]
     note: Optional[str]
+    buy_url: Optional[str] = None
+    buy_store: Optional[str] = None
 
 
 class TrackingEventOut(ORM):
@@ -271,6 +273,7 @@ class PurchaseRequestOut(ORM):
     group_id: Optional[str] = None
     group_size: int = 1
     group_vendors: list[str] = Field(default_factory=list, description="All vendors asked for the same items")
+    buy_online: bool = False
     channel: Channel
     status: PRStatus
     estimate_total: float
@@ -304,7 +307,7 @@ class PurchaseRequestCreate(BaseModel):
 
 class AutoPurchaseOut(BaseModel):
     created: list[PurchaseRequestOut]
-    unassigned_findings: list[FindingOut] = Field(description="No active vendor covers these categories/city")
+    unassigned_findings: list[FindingOut] = Field(description="Items with no price yet: set a price on the item, then try again")
 
 
 class ApproveIn(BaseModel):
@@ -329,8 +332,21 @@ class QuoteIn(BaseModel):
     note: Optional[str] = None
 
 
+class AcceptIn(BaseModel):
+    line_ids: list[int] = Field(default_factory=list, description="Lines the vendor can supply at the catalog price; "
+                                "the others are declined. Empty = can't supply anything.")
+    eta: Optional[str] = Field(None, examples=["2026-12-10"])
+    note: Optional[str] = None
+
+
+class BoughtIn(BaseModel):
+    order_id: Optional[str] = Field(None, description="Amazon / Flipkart order number")
+    amount_paid: Optional[float] = Field(None, gt=0, description="Defaults to the online prices found")
+    note: Optional[str] = None
+
+
 class StatusUpdateIn(BaseModel):
-    status: PRStatus = Field(..., description="confirmed | dispatched | delivered | installed")
+    status: PRStatus = Field(..., description="dispatched | delivered | installed (confirm with /accept or /bought)")
     carrier: Optional[str] = None
     tracking_number: Optional[str] = None
     tracking_url: Optional[str] = None

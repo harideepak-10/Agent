@@ -12,7 +12,7 @@ from ..db import get_db
 from ..deps import get_pr, get_property, get_vendor, pr_out, anyone, staff
 from ..models import Finding, PRStatus, Property, PurchaseRequest, User, Vendor
 from ..schemas import (
-    ApproveIn, AutoPurchaseOut, FindingOut, PurchaseRequestCreate, PurchaseRequestOut, QuoteIn, RejectIn,
+    AcceptIn, ApproveIn, AutoPurchaseOut, BoughtIn, FindingOut, PurchaseRequestCreate, PurchaseRequestOut, QuoteIn, RejectIn,
     StatusUpdateIn, StoreWebhookIn,
 )
 from ..services import procurement, stage
@@ -68,7 +68,7 @@ def create_request(body: PurchaseRequestCreate, prop: Property = Depends(get_pro
 
 
 @router.post("/properties/{property_id}/purchase-requests/auto", response_model=AutoPurchaseOut, status_code=201,
-             summary="Group all open findings by the best vendor for each category")
+             summary="Draft the buying plan: every vendor in the city gets the open items at catalog prices")
 def auto_requests(prop: Property = Depends(get_property), db: Session = Depends(get_db), _: User = Depends(staff)):
     created, unassigned = procurement.auto_requests(db, prop, requested_by="agent")
     stage.recompute(db, prop)
@@ -83,22 +83,28 @@ def read_request(pr: PurchaseRequest = Depends(get_pr)):
 
 
 @router.post("/purchase-requests/{request_id}/approve", response_model=PurchaseRequestOut,
-             summary="Approve: sends to the vendor or places the online order (also approves a quote under review)")
+             summary="Approve the plan: checks Amazon/Flipkart, buys online what's the same or cheaper, sends the rest to vendors at catalog price")
 def approve(body: ApproveIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
             user: User = Depends(staff)):
     _guard(procurement.approve, db, pr, body.approved_by or user.name)
     return _done(db, pr)
 
 
-@router.get("/purchase-requests/{request_id}/comparison",
-            summary="Every vendor's price for the same items, next to the catalog estimate and online prices")
+@router.get("/purchase-requests/{request_id}/plan",
+            summary="Buying plan: each item's catalog price, online price, and who is supplying it")
+def buying_plan(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+    from ..services.compare import plan
+    return plan(db, pr)
+
+
+@router.get("/purchase-requests/{request_id}/comparison", include_in_schema=False)
 def comparison(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
-    from ..services.compare import comparison as build
-    return build(db, pr)
+    from ..services.compare import plan
+    return plan(db, pr)
 
 
 @router.post("/purchase-requests/{request_id}/online-prices",
-             summary="AI checks Amazon / Flipkart (ONLINE_PRICE_SITES) for each item and adds them to the comparison")
+             summary="Check Amazon / Flipkart (ONLINE_PRICE_SITES) now, before approving (approval checks anyway)")
 def online_prices(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db), _: User = Depends(staff)):
     from ..services.compare import check_online
     out = _guard(check_online, db, pr)
@@ -106,11 +112,11 @@ def online_prices(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(g
     return out
 
 
-@router.post("/purchase-requests/{request_id}/choose", response_model=PurchaseRequestOut,
-             summary="Choose this vendor's quote; the others in the comparison are closed")
-def choose(body: ApproveIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
+@router.post("/purchase-requests/{request_id}/bought", response_model=PurchaseRequestOut,
+             summary="Online items: you bought them from the links (order number and amount paid are optional)")
+def bought(body: BoughtIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
            user: User = Depends(staff)):
-    _guard(procurement.award, db, pr, body.approved_by or user.name)
+    _guard(procurement.mark_bought, pr, user.name, body.order_id, body.amount_paid, body.note)
     return _done(db, pr)
 
 
@@ -136,11 +142,11 @@ def resend(body: ApproveIn, pr: PurchaseRequest = Depends(get_pr), db: Session =
     return _done(db, pr)
 
 
-@router.post("/purchase-requests/{request_id}/quote", response_model=PurchaseRequestOut,
-             summary="Enter the vendor's quote yourself (e.g. they replied by phone)")
-def team_quote(body: QuoteIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
-               user: User = Depends(staff)):
-    _guard(procurement.apply_quote, pr, [l.model_dump() for l in body.lines], body.eta, body.note, f"team:{user.name}")
+@router.post("/purchase-requests/{request_id}/accept", response_model=PurchaseRequestOut,
+             summary="Record that the vendor accepts these items at the catalog price (e.g. they replied by phone)")
+def team_accept(body: AcceptIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
+                user: User = Depends(staff)):
+    _guard(procurement.accept, pr, body.line_ids, body.eta, body.note, f"team:{user.name}")
     return _done(db, pr)
 
 

@@ -198,6 +198,10 @@ details.events li { margin-bottom: 4px; }
 .insp-item.na strong { color: var(--soft); text-decoration: line-through; text-decoration-color: #A9BAB7; }
 
 /* quote comparison */
-.cmp td.best { background: var(--tint); color: var(--teal-d); font-weight: 600; }
-.cmp th.num { white-space: nowrap; }
-.cmp a { text-decoration: none; }
+.cmp td.best, .plan td.best { background: var(--tint); color: var(--teal-d); font-weight: 600; }
+.cmp th.num, .plan th.num { white-space: nowrap; }
+.cmp a, .plan a { text-decoration: none; }
+.check-line { display: grid !important; grid-template-columns: 22px 1fr auto; gap: 10px; align-items: center; padding: 6px 0 !important; cursor: pointer; }
+.check-line input { width: 18px; height: 18px; accent-color: var(--teal); }
+.plan td .muted { font-size: .82rem; }
+.plan td.src { white-space: nowrap; }

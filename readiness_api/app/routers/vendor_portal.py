@@ -1,5 +1,5 @@
-"""Vendor side: each purchase request has a private link (token) the vendor uses to
-quote prices/availability and report dispatch and delivery. No login needed."""
+"""Vendor side: each purchase request has a private link (token). The vendor accepts the items
+they can supply at our catalog price, then reports dispatch and delivery. No login needed."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from ..models import PRStatus, PurchaseRequest
-from ..schemas import QuoteIn
+from ..schemas import AcceptIn
 from ..services import procurement, stage
 from ..services.procurement import ProcurementError
 
@@ -34,7 +34,7 @@ class VendorStatusIn(BaseModel):
 
 def _by_token(token: str, db: Session) -> PurchaseRequest:
     pr = db.scalar(select(PurchaseRequest).where(PurchaseRequest.vendor_token == token))
-    if not pr or pr.status == PRStatus.pending_approval:
+    if not pr or pr.status == PRStatus.pending_approval or pr.buy_online:
         raise HTTPException(404, "This link is not valid")
     return pr
 
@@ -48,12 +48,14 @@ def _view(pr: PurchaseRequest) -> dict:
         "deliver_to": p.address, "city": p.city,
         "site_contact": {"name": p.site_contact_name, "phone": p.site_contact_phone},
         "needed_by": pr.needed_by.isoformat() if pr.needed_by else None,
-        "lines": [{"id": l.id, "name": l.name, "qty": l.qty, "unit": l.unit, "unit_price": l.unit_price_quoted,
+        "lines": [{"id": l.id, "name": l.name, "qty": l.qty, "unit": l.unit, "unit_price": l.unit_price_estimate,
                    "available": l.available, "note": l.note} for l in pr.lines],
+        "total": pr.estimate_total,
+        "open_total": round(sum(l.qty * l.unit_price_estimate for l in pr.lines if l.available is None), 2),
         "quoted_total": pr.quoted_total, "eta": pr.eta, "carrier": pr.carrier,
         "tracking_number": pr.tracking_number, "tracking_url": pr.tracking_url,
-        "can_quote": pr.status in (PRStatus.sent, PRStatus.approved),
-        "next_statuses": [s.value for s in (PRStatus.confirmed, PRStatus.dispatched, PRStatus.delivered)
+        "can_accept": pr.status in (PRStatus.sent, PRStatus.approved) and any(l.available is None for l in pr.lines),
+        "next_statuses": [s.value for s in (PRStatus.dispatched, PRStatus.delivered)
                           if s in procurement.FLOW.get(pr.status, set())],
         "closed": pr.status in CLOSED,
     }
@@ -70,11 +72,11 @@ def vendor_data(token: str, db: Session = Depends(get_db)):
     return _view(_by_token(token, db))
 
 
-@router.post("/{token}/quote")
-def vendor_quote(token: str, body: QuoteIn, db: Session = Depends(get_db)):
+@router.post("/{token}/accept")
+def vendor_accept(token: str, body: AcceptIn, db: Session = Depends(get_db)):
     pr = _by_token(token, db)
     try:
-        procurement.apply_quote(pr, [l.model_dump() for l in body.lines], body.eta, body.note, "vendor")
+        procurement.accept(pr, body.line_ids, body.eta, body.note, "vendor")
     except ProcurementError as e:
         raise HTTPException(409, str(e))
     stage.recompute(db, pr.property)
@@ -85,8 +87,8 @@ def vendor_quote(token: str, body: QuoteIn, db: Session = Depends(get_db)):
 @router.post("/{token}/status")
 def vendor_status(token: str, body: VendorStatusIn, db: Session = Depends(get_db)):
     pr = _by_token(token, db)
-    if body.status not in (PRStatus.confirmed, PRStatus.dispatched, PRStatus.delivered):
-        raise HTTPException(422, "Vendors can set confirmed, dispatched or delivered")
+    if body.status not in (PRStatus.dispatched, PRStatus.delivered):
+        raise HTTPException(422, "Vendors can set dispatched or delivered")
     try:
         procurement.update_status(pr, body.status, "vendor", body.carrier, body.tracking_number,
                                   body.tracking_url, body.eta, body.note)

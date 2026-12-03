@@ -133,7 +133,7 @@ export const STAGES = [
 export const STAGE_NOTE = {
   awaiting_inspection: "Waiting for an inspection.",
   gaps_found: "Some items need buying but aren't on a purchase request yet. Create requests, or add a vendor that covers them.",
-  purchasing: "Purchase requests are waiting for approval, a vendor quote, or a quote review.",
+  purchasing: "Waiting for approval, for a vendor to accept, or for the team to buy items online.",
   in_transit: "Orders are confirmed and on their way.",
   awaiting_install: "Items have been delivered. Mark them installed once they're set up.",
   ready: "Everything on the checklist is in place.",
@@ -156,12 +156,14 @@ export function StageRoute({ stage }) {
 }
 
 export const PR_LABEL = {
-  pending_approval: "Waiting for approval", approved: "Approved, not sent", sent: "Waiting for vendor quote",
+  pending_approval: "Waiting for approval", approved: "Approved, not sent", sent: "Waiting for vendor to accept",
   quote_review: "Quote needs approval", confirmed: "Confirmed", dispatched: "Dispatched", delivered: "Delivered",
   installed: "Installed", rejected: "Rejected", cancelled: "Cancelled",
 };
-export function PrChip({ status }) {
+export function PrChip({ status, online = false }) {
   const cls = { pending_approval: "wait", quote_review: "wait", approved: "bad", confirmed: "move", dispatched: "move", delivered: "ok", installed: "done" }[status] || "";
+  if (online && status === "approved") return <span className="chip bad">Buy online</span>;
+  if (online && status === "confirmed") return <span className="chip move">Bought</span>;
   return <span className={`chip ${cls}`}>{PR_LABEL[status] || words(status)}</span>;
 }
 const FINDING_LABEL = { open: "Needs a request", requested: "On a request", ordered: "Ordered", delivered: "Delivered", resolved: "Done", dismissed: "Dismissed" };

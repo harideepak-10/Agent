@@ -1,4 +1,4 @@
-"""End-to-end: property → inspection → AI findings → purchase request → vendor quote → delivery → installed."""
+"""End-to-end: property → inspection → AI findings → purchase request → vendor accepts → delivery → installed."""
 from app import stores
 from app.routers import inspections as insp_router
 
@@ -58,6 +58,10 @@ def test_full_vendor_flow(client, sent):
     assert f["Towel set (bath + hand)"]["shortfall_qty"] == 6
     assert f["Bathroom mirror"]["reason"] == "damaged"
 
+    # the mirror has no catalog price, so it waits for the team to set one (dismissed here)
+    assert f["Bathroom mirror"]["status"] == "open"
+    client.patch(f"/findings/{f['Bathroom mirror']['id']}", json={"status": "dismissed"})
+
     # agent drafted a request; nothing is sent before approval
     prs = client.get("/purchase-requests", params={"property_id": pid}).json()
     assert len(prs) == 1 and prs[0]["status"] == "pending_approval" and not sent
@@ -68,14 +72,12 @@ def test_full_vendor_flow(client, sent):
     assert pr["status"] == "sent" and sent[0][1] == "shop@example.com"
     assert pr["vendor_link"] in sent[0][3]
 
-    # vendor opens their link and quotes within tolerance
+    # vendor opens their link and accepts everything at the catalog prices
     token = pr["vendor_link"].rsplit("/", 1)[1]
     view = client.get(f"/vendor/r/{token}/data").json()
-    assert view["can_quote"] and "unit_price_estimate" not in str(view)
-    est = {l["id"]: l["unit_price_estimate"] for l in pr["lines"]}
-    quote = {"lines": [{"line_id": l["id"], "unit_price": est[l["id"]] or 500} for l in view["lines"]], "eta": "2026-12-10"}
-    view = client.post(f"/vendor/r/{token}/quote", json=quote).json()
-    assert view["status"] == "confirmed"
+    assert view["can_accept"] and view["open_total"] == pr["estimate_total"]
+    view = client.post(f"/vendor/r/{token}/accept", json={"line_ids": [l["id"] for l in view["lines"]], "eta": "2026-12-10"}).json()
+    assert view["status"] == "confirmed" and view["quoted_total"] == pr["estimate_total"]
     assert client.get(f"/properties/{pid}/readiness").json()["stage"] == "in_transit"
 
     client.post(f"/vendor/r/{token}/status", json={"status": "dispatched", "carrier": "Own van"})
@@ -91,7 +93,7 @@ def test_full_vendor_flow(client, sent):
     assert r["stage"] == "ready" and r["open_findings"] == 0
 
 
-def test_quote_above_tolerance_needs_approval_and_unavailable_reopens(client, sent):
+def test_team_records_acceptance_and_declined_item_reopens(client, sent):
     pid = client.post("/properties", json=VILLA).json()["id"]
     client.post("/vendors", json={"name": "Shop", "email": "s@example.com", "categories": ["*"]})
     cl = checklist(client, pid)
@@ -100,15 +102,10 @@ def test_quote_above_tolerance_needs_approval_and_unavailable_reopens(client, se
     pr = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
     pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={"approved_by": "D"}).json()
     co = next(l for l in pr["lines"] if l["name"].startswith("Carbon"))
-    fak = next(l for l in pr["lines"] if l["name"].startswith("First aid"))
-    pr = client.post(f"/purchase-requests/{pr['id']}/quote", json={"lines": [
-        {"line_id": co["id"], "unit_price": 9999},
-        {"line_id": fak["id"], "available": False}]}).json()
-    assert pr["status"] == "quote_review"
+    pr = client.post(f"/purchase-requests/{pr['id']}/accept", json={"line_ids": [co["id"]]}).json()
+    assert pr["status"] == "confirmed" and pr["quoted_total"] == co["qty"] * co["unit_price_estimate"]
     findings = {f["name"]: f["status"] for f in client.get(f"/properties/{pid}/findings").json()}
-    assert findings["First aid kit"] == "open"            # back in the pool for another vendor
-    pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={"approved_by": "D"}).json()
-    assert pr["status"] == "confirmed"
+    assert findings["First aid kit"] == "open" and findings["Carbon monoxide detector"] == "ordered"
 
 
 def test_send_failure_keeps_request_approved_with_link(client):
@@ -175,7 +172,11 @@ def test_unassigned_when_no_vendor_and_no_double_ordering(client, sent):
     cl = checklist(client, pid)
     client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True,
                "items": full_inspection(cl, kettle=(0, 0))})
-    assert client.get("/purchase-requests", params={"property_id": pid}).json() == []
+    # no vendor: an online-only draft; with nothing cheaper online the kettle goes back on the list
+    draft = client.get("/purchase-requests", params={"property_id": pid}).json()
+    assert len(draft) == 1 and draft[0]["buy_online"]
+    out = client.post(f"/purchase-requests/{draft[0]['id']}/approve", json={}).json()
+    assert out["status"] == "cancelled"
     assert client.get(f"/properties/{pid}/readiness").json()["stage"] == "gaps_found"
     client.post("/vendors", json={"name": "Shop", "email": "s@example.com", "categories": ["Kitchen"]})
     out = client.post(f"/properties/{pid}/purchase-requests/auto").json()
@@ -206,13 +207,6 @@ def test_prices_must_be_above_zero(client, sent):
     client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True,
                "items": full_inspection(cl, kettle=(0, 0))})
     pr = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
-    pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={}).json()
-    line = pr["lines"][0]["id"]
-    assert client.post(f"/purchase-requests/{pr['id']}/quote", json={"lines": [{"line_id": line, "unit_price": 0}]}).status_code == 422
-    token = pr["vendor_link"].rsplit("/", 1)[1]
-    assert client.post(f"/vendor/r/{token}/quote", json={"lines": [{"line_id": line, "unit_price": -5}]}).status_code == 422
-    # marking it unavailable without a price is still fine
-    assert client.post(f"/vendor/r/{token}/quote", json={"lines": [{"line_id": line, "available": False}]}).status_code == 200
     assert client.post("/catalog", json={"key": "x", "name": "X", "category": "General", "unit_price_estimate": 0}).status_code == 422
     assert client.post(f"/properties/{pid}/findings", json={"name": "Lamp", "shortfall_qty": 1, "unit_price_estimate": 0}).status_code == 422
 
@@ -240,6 +234,6 @@ def test_not_needed_items_are_remembered(client, sent):
     # inspector changes their mind: kettle counted again (0 present) -> kettle needed
     rest.append({"catalog_item_id": cl["kettle"]["catalog_item_id"], "present_qty": 0})
     client.post(f"/properties/{pid}/inspections", json={"inspector_name": "C", "submit": True, "items": rest})
-    names = [f["name"] for f in client.get(f"/properties/{pid}/findings", params={"status": "open"}).json()]
+    names = [f["name"] for f in client.get(f"/properties/{pid}/findings").json() if f["status"] in ("open", "requested")]
     assert names == ["Electric kettle"]
     assert cl["key_lockbox"]["catalog_item_id"] in client.get(f"/properties/{pid}").json()["excluded_items"]
