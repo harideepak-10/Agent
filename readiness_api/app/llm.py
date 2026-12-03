@@ -39,7 +39,6 @@ class AnthropicClient:
         resp = self._client.messages.create(
             model=self._model,
             max_tokens=2000,
-            temperature=0,
             system=system,
             messages=[{"role": "user", "content": user}],
         )
