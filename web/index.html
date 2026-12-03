@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Property Readiness</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/properties">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 15 16 5l12 10v12H4z" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/><circle cx="16" cy="18" r="3" fill="currentColor"/><path d="M16 21v4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+      <span id="brandName">Property Readiness</span>
+    </a>
+    <nav class="nav" aria-label="Main">
+      <a href="#/properties" data-nav="properties">Properties</a>
+      <a href="#/purchases" data-nav="purchases">Purchases <span id="pendingBadge" class="nav-badge" hidden></span></a>
+      <a href="#/vendors" data-nav="vendors">Vendors</a>
+      <a href="#/catalog" data-nav="catalog">Catalog</a>
+    </nav>
+    <button id="connBtn" class="conn" type="button"><span class="dot"></span><span id="connText">Connecting…</span></button>
+  </header>
+  <main id="view" class="view" tabindex="-1"></main>
+
+  <dialog id="modal" class="modal">
+    <form id="modalForm" method="dialog">
+      <h2 id="modalTitle"></h2>
+      <p id="modalText" class="muted"></p>
+      <div id="modalBody"></div>
+      <p id="modalError" class="form-error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" id="modalCancel">Cancel</button>
+        <button type="submit" class="btn primary" id="modalOk">Save</button>
+      </div>
+    </form>
+  </dialog>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
