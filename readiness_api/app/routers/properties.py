@@ -72,7 +72,8 @@ def property_checklist(prop: Property = Depends(get_property), db: Session = Dep
         need = required_qty(item, prop)
         if need > 0:
             out.append(ChecklistLine(catalog_item_id=item.id, key=item.key, name=item.name, category=item.category,
-                                     unit=item.unit, required_qty=need))
+                                     unit=item.unit, required_qty=need,
+                                     not_needed=item.id in (prop.excluded_items or [])))
     return out
 
 

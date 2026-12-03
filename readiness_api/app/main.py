@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from . import migrations
 from .catalog import seed_catalog
 from .config import settings
 from .db import Base, SessionLocal, engine
@@ -25,6 +26,7 @@ logging.basicConfig(level=logging.INFO)
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(engine)
+    migrations.run(engine)
     with SessionLocal() as db:
         seed_catalog(db)
         accounts.ensure_admin(db)

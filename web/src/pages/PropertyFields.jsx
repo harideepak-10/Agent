@@ -1,6 +1,6 @@
-import { Check, Field } from "../ui";
+import { Field } from "../ui";
 
-export const PROPERTY_NUMBERS = { numbers: ["bedrooms", "bathrooms", "beds", "max_guests"], bools: ["has_kitchen", "self_checkin"] };
+export const PROPERTY_NUMBERS = { numbers: ["bedrooms", "bathrooms", "beds", "max_guests"] };
 
 export default function PropertyFields({ p = {} }) {
   return (
@@ -12,10 +12,6 @@ export default function PropertyFields({ p = {} }) {
       <Field name="bathrooms" label="Bathrooms" type="number" min={0} step="0.5" value={p.bathrooms} required />
       <Field name="beds" label="Beds" type="number" min={0} value={p.beds} required />
       <Field name="max_guests" label="Max guests" type="number" min={1} value={p.max_guests} required />
-      <div className="wide" style={{ display: "flex", gap: 20, flexWrap: "wrap" }}>
-        <Check name="has_kitchen" label="Has a kitchen" checked={p.has_kitchen ?? true} />
-        <Check name="self_checkin" label="Already has smart lock / keypad" checked={p.self_checkin ?? false} />
-      </div>
       <Field name="street" label="Street" value={p.street} wide />
       <Field name="unit" label="Unit" value={p.unit} />
       <Field name="city" label="City" value={p.city} />

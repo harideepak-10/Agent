@@ -42,6 +42,11 @@ def _build_item(db: Session, data: InspectionItemIn) -> InspectionItem:
             raise HTTPException(422, f"Catalog item {data.catalog_item_id} not found")
     elif not data.name:
         raise HTTPException(422, "Each item needs catalog_item_id or name")
+    if data.not_applicable:
+        if not cat:
+            raise HTTPException(422, "'Not needed' only applies to checklist items")
+        return InspectionItem(catalog_item_id=cat.id, name=cat.name, category=cat.category, present_qty=0,
+                              damaged_qty=0, condition=Condition.good, not_applicable=True, notes=data.notes)
     if data.damaged_qty > data.present_qty:
         raise HTTPException(422, f"{data.name or cat.name}: damaged_qty can't be more than present_qty")
     condition = data.condition or (
@@ -122,7 +127,7 @@ def replace_item(item_id: int, body: InspectionItemIn, insp: Inspection = Depend
     if not item:
         raise HTTPException(404, "Item not found on this inspection")
     new = _build_item(db, body)
-    for attr in ("catalog_item_id", "name", "category", "present_qty", "damaged_qty", "condition", "needed_qty", "notes"):
+    for attr in ("catalog_item_id", "name", "category", "present_qty", "damaged_qty", "condition", "needed_qty", "not_applicable", "notes"):
         setattr(item, attr, getattr(new, attr))
     db.commit()
     return item

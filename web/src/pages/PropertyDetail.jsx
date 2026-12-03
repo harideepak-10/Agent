@@ -156,7 +156,7 @@ export default function PropertyDetail() {
             <thead><tr><th>Item</th><th className="num">There</th><th className="num">Damaged</th><th>Condition</th><th>Note</th></tr></thead>
             <tbody>{i.items.map((it) => (
               <tr key={it.id}><td>{it.name}</td><td className="num">{qty(it.present_qty)}</td><td className="num">{qty(it.damaged_qty)}</td>
-                <td><span className={`chip ${it.condition === "good" ? "ok" : "bad"}`}>{it.condition}</span></td><td>{it.notes}</td></tr>))}</tbody>
+                <td>{it.not_applicable ? <span className="chip">Not needed</span> : <span className={`chip ${it.condition === "good" ? "ok" : "bad"}`}>{it.condition}</span>}</td><td>{it.notes}</td></tr>))}</tbody>
           </table></div>
           {i.photos.length > 0 && <div className="photos">{i.photos.map((ph) => (
             <a key={ph.id} href={ph.url} target="_blank" rel="noopener noreferrer"><img src={ph.url} alt={ph.caption || "Inspection photo"} loading="lazy" /></a>))}</div>}

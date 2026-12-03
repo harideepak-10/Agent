@@ -61,14 +61,17 @@ def analyse(db: Session, inspection: Inspection, llm: Optional[LLMClient]) -> tu
         f.detail = ((f.detail or "") + f" [superseded by inspection #{inspection.id}]").strip()
 
     reported = {it.catalog_item_id: it for it in inspection.items if it.catalog_item_id}
+    excluded = set(prop.excluded_items or [])
     findings: list[Finding] = []
 
     # 1. catalog rules
     for item in db.scalars(select(CatalogItem).where(CatalogItem.active.is_(True))):
         if not applies_to(item, prop):
             continue
-        need = required_qty(item, prop)
         it = reported.get(item.id)
+        if (it and it.not_applicable) or (not it and item.id in excluded):
+            continue   # this property doesn't need it
+        need = required_qty(item, prop)
         present = it.present_qty if it else 0
         damaged = min(it.damaged_qty, present) if it else 0
         if it and it.condition == Condition.missing:
@@ -95,8 +98,13 @@ def analyse(db: Session, inspection: Inspection, llm: Optional[LLMClient]) -> tu
         ))
 
     # 2. inspector-added items outside the catalog
+    # remember "not needed here" for future inspections
+    prop.excluded_items = sorted(
+        {cid for cid, it in reported.items() if it.not_applicable}
+        | {cid for cid in excluded if cid not in reported})
+
     for it in inspection.items:
-        if it.catalog_item_id:
+        if it.catalog_item_id or it.not_applicable:
             continue
         if it.condition == Condition.missing:
             qty, reason = it.needed_qty or 1, FindingReason.missing
@@ -115,10 +123,12 @@ def analyse(db: Session, inspection: Inspection, llm: Optional[LLMClient]) -> tu
     if llm and has_notes:
         report = {
             "property": {"type": prop.property_type, "bedrooms": prop.bedrooms, "bathrooms": prop.bathrooms,
-                         "beds": prop.beds, "max_guests": prop.max_guests, "has_kitchen": prop.has_kitchen},
+                         "beds": prop.beds, "max_guests": prop.max_guests},
             "inspector_notes": inspection.general_notes,
             "items": [{"name": it.name, "present": it.present_qty, "damaged": it.damaged_qty,
-                       "condition": it.condition.value, "notes": it.notes} for it in inspection.items],
+                       "condition": it.condition.value, "notes": it.notes}
+                      for it in inspection.items if not it.not_applicable],
+            "not_needed_at_this_property": [it.name for it in inspection.items if it.not_applicable],
             "rule_findings": [{"name": f.name, "qty": f.shortfall_qty, "reason": f.reason.value} for f in findings],
         }
         try:

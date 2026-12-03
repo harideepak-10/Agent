@@ -54,6 +54,7 @@ class PropertyUpdate(PropertyBase):
 class PropertyOut(PropertyBase, ORM):
     id: int
     code: str
+    excluded_items: list[int] = Field(default_factory=list, description="Catalog items not needed at this property")
     stage: PropertyStage
     address: str
     created_at: datetime
@@ -102,6 +103,7 @@ class ChecklistLine(BaseModel):
     category: str
     unit: str
     required_qty: float
+    not_needed: bool = Field(False, description="Marked 'not needed here' in an earlier inspection")
 
 
 # ---------------------------------------------------------------- inspections
@@ -114,6 +116,7 @@ class InspectionItemIn(BaseModel):
     damaged_qty: float = Field(0, ge=0, description="How many of those are damaged / unusable")
     condition: Optional[Condition] = None
     needed_qty: Optional[float] = Field(None, gt=0, description="Items not in the catalog: how many to buy")
+    not_applicable: bool = Field(False, description="This property doesn't need this item (e.g. smart lock instead of lockbox)")
     notes: Optional[str] = None
 
 
@@ -134,6 +137,7 @@ class InspectionItemOut(ORM):
     damaged_qty: float
     condition: Condition
     needed_qty: Optional[float] = None
+    not_applicable: bool = False
     notes: Optional[str]
 
 

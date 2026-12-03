@@ -118,6 +118,8 @@ class Property(Base):
     site_contact_name: Mapped[Optional[str]] = mapped_column(String(200))
     site_contact_phone: Mapped[Optional[str]] = mapped_column(String(40))
     notes: Mapped[Optional[str]] = mapped_column(Text)
+    # Catalog items this property doesn't need (e.g. no lockbox because it has a smart lock).
+    excluded_items: Mapped[list] = mapped_column(JSON, default=list)
     stage: Mapped[PropertyStage] = mapped_column(Enum(PropertyStage), default=PropertyStage.awaiting_inspection)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
@@ -177,6 +179,7 @@ class InspectionItem(Base):
     damaged_qty: Mapped[float] = mapped_column(Float, default=0)
     condition: Mapped[Condition] = mapped_column(Enum(Condition), default=Condition.good)
     needed_qty: Mapped[Optional[float]] = mapped_column(Float)   # for items not in the catalog: how many to buy
+    not_applicable: Mapped[bool] = mapped_column(Boolean, default=False)  # "not needed at this property"
     notes: Mapped[Optional[str]] = mapped_column(Text)
 
     inspection: Mapped[Inspection] = relationship(back_populates="items")

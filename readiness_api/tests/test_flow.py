@@ -39,9 +39,7 @@ def test_property_crud_and_checklist(client):
     assert cl["smoke_detector"]["required_qty"] == 4      # 3 bedrooms + 1
     assert cl["bed_linen_set"]["required_qty"] == 8       # 2 per bed
     assert cl["towel_set"]["required_qty"] == 16          # 2 per guest
-    assert "key_lockbox" in cl                            # not self check-in
-    client.patch(f"/properties/{pid}", json={"self_checkin": True})
-    assert "key_lockbox" not in checklist(client, pid)
+    assert "key_lockbox" in cl and "kettle" in cl         # always on the list until marked "not needed"
 
 
 def test_full_vendor_flow(client, sent):
@@ -217,3 +215,31 @@ def test_prices_must_be_above_zero(client, sent):
     assert client.post(f"/vendor/r/{token}/quote", json={"lines": [{"line_id": line, "available": False}]}).status_code == 200
     assert client.post("/catalog", json={"key": "x", "name": "X", "category": "General", "unit_price_estimate": 0}).status_code == 422
     assert client.post(f"/properties/{pid}/findings", json={"name": "Lamp", "shortfall_qty": 1, "unit_price_estimate": 0}).status_code == 422
+
+
+
+def test_not_needed_items_are_remembered(client, sent):
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    cl = checklist(client, pid)
+    items = [i for i in full_inspection(cl, key_lockbox=(0, 0), kettle=(0, 0))
+             if i["catalog_item_id"] not in (cl["key_lockbox"]["catalog_item_id"], cl["kettle"]["catalog_item_id"])]
+    items += [{"catalog_item_id": cl["key_lockbox"]["catalog_item_id"], "not_applicable": True},
+              {"catalog_item_id": cl["kettle"]["catalog_item_id"], "not_applicable": True}]
+    res = client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True, "items": items}).json()
+    findings = client.get(f"/properties/{pid}/findings").json()
+    assert findings == []                                      # smart lock & no kitchen: nothing to buy
+    cl2 = checklist(client, pid)
+    assert cl2["key_lockbox"]["not_needed"] and cl2["kettle"]["not_needed"]
+    assert not cl2["smoke_detector"]["not_needed"]
+    assert client.get(f"/properties/{pid}").json()["excluded_items"] == sorted(
+        [cl["key_lockbox"]["catalog_item_id"], cl["kettle"]["catalog_item_id"]])
+    # next inspection doesn't mention them at all -> still not needed, still nothing to buy
+    rest = [i for i in items if not i.get("not_applicable")]
+    client.post(f"/properties/{pid}/inspections", json={"inspector_name": "B", "submit": True, "items": rest})
+    assert [f for f in client.get(f"/properties/{pid}/findings").json() if f["status"] != "dismissed"] == []
+    # inspector changes their mind: kettle counted again (0 present) -> kettle needed
+    rest.append({"catalog_item_id": cl["kettle"]["catalog_item_id"], "present_qty": 0})
+    client.post(f"/properties/{pid}/inspections", json={"inspector_name": "C", "submit": True, "items": rest})
+    names = [f["name"] for f in client.get(f"/properties/{pid}/findings", params={"status": "open"}).json()]
+    assert names == ["Electric kettle"]
+    assert cl["key_lockbox"]["catalog_item_id"] in client.get(f"/properties/{pid}").json()["excluded_items"]

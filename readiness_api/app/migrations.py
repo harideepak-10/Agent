@@ -1,0 +1,20 @@
+"""Small start-up migrations for databases created by earlier versions."""
+from __future__ import annotations
+
+from sqlalchemy import inspect, text
+from sqlalchemy.engine import Engine
+
+
+def run(engine: Engine) -> None:
+    insp = inspect(engine)
+    json_type = "JSON" if engine.dialect.name == "postgresql" else "TEXT"
+    with engine.begin() as conn:
+        cols = {c["name"] for c in insp.get_columns("properties")}
+        if "excluded_items" not in cols:
+            conn.execute(text(f"ALTER TABLE properties ADD COLUMN excluded_items {json_type} DEFAULT '[]'"))
+        cols = {c["name"] for c in insp.get_columns("inspection_items")}
+        if "not_applicable" not in cols:
+            conn.execute(text("ALTER TABLE inspection_items ADD COLUMN not_applicable BOOLEAN DEFAULT FALSE"))
+        # Kitchen / smart-lock are now handled per property with "Not needed here" in the inspection.
+        conn.execute(text("UPDATE catalog_items SET condition_field = NULL, condition_value = NULL "
+                          "WHERE condition_field IN ('has_kitchen', 'self_checkin')"))

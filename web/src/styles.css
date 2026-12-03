@@ -189,3 +189,10 @@ details.events li { margin-bottom: 4px; }
 .approve-lines { font-size: .9rem; background: var(--mist); border-radius: 10px; padding: 10px 14px; }
 .approve-lines div { display: flex; justify-content: space-between; gap: 16px; padding: 3px 0; }
 .approve-lines .total { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 8px; font-weight: 700; }
+
+
+/* "Not needed here" on inspection items */
+.insp-right { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: flex-end; }
+.na-toggle { font-size: .82rem; color: var(--soft); font-weight: 500; }
+.insp-item.na { background: var(--mist); border-style: solid; border-color: var(--line); }
+.insp-item.na strong { color: var(--soft); text-decoration: line-through; text-decoration-color: #A9BAB7; }
