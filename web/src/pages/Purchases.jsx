@@ -20,7 +20,7 @@ export default function Purchases() {
 
   return (
     <>
-      <div className="page-head"><div><h1>Purchases</h1><p className="muted">Approve requests and follow every order to installation.</p></div></div>
+      <div className="page-head"><div><p className="eyebrow">Buying</p><h1>Purchases</h1><p className="muted">Approve requests and follow every order to installation.</p></div></div>
       <div className="tabs" role="tablist">
         {FILTERS.map(([k, l]) => <button key={k} className="tab" role="tab" aria-selected={k === status} onClick={() => setParams({ status: k })}>{l}</button>)}
       </div>
