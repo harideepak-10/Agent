@@ -1,7 +1,9 @@
 import { get, patch, post } from "../api";
-import { Check, Field, formToObject, Loading, Modal, useLoad, useModal, useToast } from "../ui";
+import Icon from "../icons";
+import { Check, Field, formToObject, initials, Loading, Modal, useLoad, useModal, useToast } from "../ui";
 
 const CHANNELS = [["email", "Email"], ["whatsapp", "WhatsApp"], ["email_and_whatsapp", "Email and WhatsApp"], ["online_store", "Online store"]];
+const CHANNEL_ICON = { email: "mail", whatsapp: "chat", email_and_whatsapp: "chat", online_store: "globe" };
 
 export default function Vendors() {
   const toast = useToast();
@@ -33,25 +35,30 @@ export default function Vendors() {
   return (
     <>
       <div className="page-head">
-        <div><h1>Vendors</h1><p className="muted">Shops and suppliers that purchase requests are sent to. Every active vendor serving a property's city is asked to quote, and you pick the best price. Priority decides who's asked first when only one vendor is used (1 = first choice).</p></div>
-        <div className="actions"><button className="btn primary" onClick={() => form()}>Add vendor</button></div>
+        <div><p className="eyebrow">Setup</p><h1>Vendors</h1><p className="muted">Shops and suppliers that purchase requests go to. Every active vendor serving a property's city is asked to quote, and you pick the best price. Priority decides who's asked first when only one vendor is used.</p></div>
+        <div className="actions"><button className="btn primary" onClick={() => form()}><Icon name="plus" size={16} />Add vendor</button></div>
       </div>
-      {!data ? <Loading error={error} retry={reload} /> : (
-        <div className="panel table-wrap">{data.length ? (
-          <table>
-            <thead><tr><th>Name</th><th>Contact</th><th>Sends by</th><th>Cities</th><th className="num">Priority</th><th /></tr></thead>
-            <tbody>{data.map((v) => (
-              <tr key={v.id}>
-                <td><strong>{v.name}</strong>{!v.active && <> <span className="chip">Inactive</span></>}</td>
-                <td>{v.contact_name}<div className="muted">{v.email} {v.whatsapp}</div></td>
-                <td>{(CHANNELS.find(([k]) => k === v.channel) || [0, v.channel])[1]}</td>
-                <td>{(v.cities || []).join(", ") || "Everywhere"}</td>
-                <td className="num">{v.priority}</td>
-                <td><button className="btn ghost sm" onClick={() => form(v)}>Edit</button></td>
-              </tr>))}</tbody>
-          </table>
-        ) : <div className="empty">No vendors yet. Purchase requests need at least one.<br /><button className="btn primary" onClick={() => form()}>Add a vendor</button></div>}
+      {!data ? <Loading error={error} retry={reload} /> : data.length ? (
+        <div className="cards">{data.map((v, i) => (
+          <article key={v.id} className={`vcard ${v.active ? "" : "off"}`} style={{ "--i": i }}>
+            <div className="vcard-top">
+              <i className="vlogo">{initials(v.name)}</i>
+              <span><h3>{v.name}</h3><small>{v.contact_name || "No contact person"}</small></span>
+              {!v.active && <span className="chip">Inactive</span>}
+            </div>
+            <div className="vmeta">
+              <span><Icon name={CHANNEL_ICON[v.channel] || "mail"} size={15} /><span>{(CHANNELS.find(([k]) => k === v.channel) || [0, v.channel])[1]}</span></span>
+              {v.email && <span><Icon name="mail" size={15} /><span>{v.email}</span></span>}
+              {v.whatsapp && <span><Icon name="phone" size={15} /><span>{v.whatsapp}</span></span>}
+              <span><Icon name="pin" size={15} /><span>{(v.cities || []).join(", ") || "Everywhere"}</span></span>
+            </div>
+            <div className="vfoot"><span className="prio">Priority<b>{v.priority}</b></span>
+              <button className="btn ghost sm" onClick={() => form(v)}><Icon name="edit" size={14} />Edit</button></div>
+          </article>))}
         </div>
+      ) : (
+        <div className="empty-state"><Icon name="store" size={34} /><h2>No vendors yet</h2>
+          <p className="muted">Purchase requests need at least one vendor.</p><button className="btn primary" onClick={() => form()}>Add a vendor</button></div>
       )}
       {modal}
     </>

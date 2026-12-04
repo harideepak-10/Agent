@@ -12,11 +12,25 @@ from ..catalog import required_qty
 from ..config import settings
 from ..db import get_db
 from ..deps import get_property, anyone, staff
-from ..models import CatalogItem, Finding, FindingStatus, Inspection, Property, PropertyStage, PurchaseRequest
+from ..models import CatalogItem, Finding, FindingStatus, Inspection, InspectionPhoto, Property, PropertyStage, PurchaseRequest
 from ..schemas import ChecklistLine, PropertyCreate, PropertyOut, PropertyUpdate, ReadinessOut
 from ..services import stage
 
 router = APIRouter(prefix="/properties", tags=["Properties"], dependencies=[Depends(anyone)])
+
+
+def _with_covers(db: Session, props: list[Property]) -> list[PropertyOut]:
+    """PropertyOut for each property, with its newest inspection photo as the cover (one query for all)."""
+    ids = [p.id for p in props]
+    covers: dict[int, str] = {}
+    if ids:
+        rows = db.execute(select(Inspection.property_id, InspectionPhoto.path)
+                          .join(InspectionPhoto, InspectionPhoto.inspection_id == Inspection.id)
+                          .where(Inspection.property_id.in_(ids))
+                          .order_by(Inspection.inspected_at.desc(), InspectionPhoto.id.desc()))
+        for pid, path in rows:
+            covers.setdefault(pid, f"{settings.public_base_url}/media/{path}")
+    return [PropertyOut.model_validate(p).model_copy(update={"cover_url": covers.get(p.id)}) for p in props]
 
 
 @router.post("", response_model=PropertyOut, status_code=201, dependencies=[Depends(staff)])
@@ -42,12 +56,12 @@ def list_properties(stage_: Optional[PropertyStage] = Query(None, alias="stage")
         stmt = stmt.where(Property.city.ilike(city))
     if q:
         stmt = stmt.where(Property.code.ilike(f"%{q}%") | Property.name.ilike(f"%{q}%"))
-    return db.scalars(stmt.limit(limit).offset(offset)).all()
+    return _with_covers(db, db.scalars(stmt.limit(limit).offset(offset)).all())
 
 
 @router.get("/{property_id}", response_model=PropertyOut)
-def read_property(prop: Property = Depends(get_property)):
-    return prop
+def read_property(prop: Property = Depends(get_property), db: Session = Depends(get_db)):
+    return _with_covers(db, [prop])[0]
 
 
 @router.patch("/{property_id}", response_model=PropertyOut, dependencies=[Depends(staff)])
@@ -88,7 +102,7 @@ def readiness(prop: Property = Depends(get_property), db: Session = Depends(get_
     outstanding = sum(f.shortfall_qty * f.unit_price_estimate for f in findings
                       if f.status in (FindingStatus.open, FindingStatus.requested))
     return ReadinessOut(
-        property=PropertyOut.model_validate(prop), stage=prop.stage, last_inspection_id=last,
+        property=_with_covers(db, [prop])[0], stage=prop.stage, last_inspection_id=last,
         open_findings=sum(1 for f in findings if f.status == FindingStatus.open),
         findings_by_status=dict(Counter(f.status.value for f in findings)),
         purchase_requests_by_status=dict(Counter(p.status.value for p in prs)),

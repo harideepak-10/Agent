@@ -1,9 +1,11 @@
+import { Link } from "react-router-dom";
 import { post } from "../api";
 import { useAuth } from "../auth";
-import { useToast } from "../ui";
+import Icon from "../icons";
+import { initials, useToast } from "../ui";
 
 export default function Account() {
-  const { user } = useAuth();
+  const { user, logout, can } = useAuth();
   const toast = useToast();
   const submit = async (e) => {
     e.preventDefault();
@@ -16,16 +18,29 @@ export default function Account() {
   };
   return (
     <>
-      <div className="page-head"><div><h1>Your account</h1><p className="muted">{user.name} · {user.email} · <span style={{ textTransform: "capitalize" }}>{user.role}</span></p></div></div>
-      <form className="panel" onSubmit={submit} style={{ maxWidth: 460 }}>
-        <h2 style={{ marginBottom: 12 }}>Change password</h2>
-        <div className="grid" style={{ gridTemplateColumns: "1fr" }}>
-          <label className="field">Current password<input name="current_password" type="password" autoComplete="current-password" required /></label>
-          <label className="field">New password<input name="new_password" type="password" minLength={8} autoComplete="new-password" required /></label>
-          <label className="field">Repeat new password<input name="confirm" type="password" minLength={8} autoComplete="new-password" required /></label>
-          <button className="btn primary">Change password</button>
-        </div>
-      </form>
+      <div className="page-head"><div><p className="eyebrow">You</p><h1>Your account</h1></div></div>
+      <div className="account">
+        <section className="card profile">
+          <i className="avatar">{initials(user.name)}</i>
+          <h2>{user.name}</h2>
+          <p className="muted">{user.email}</p>
+          <span className={`role ${user.role}`}>{user.role}</span>
+          <div className="profile-links">
+            {can("admin") && <Link className="btn ghost block" to="/users"><Icon name="users" size={16} />Manage the team</Link>}
+            <button className="btn ghost block" onClick={logout}><Icon name="logout" size={16} />Sign out</button>
+          </div>
+        </section>
+        <form className="panel" onSubmit={submit}>
+          <p className="eyebrow"><Icon name="key" size={14} />Security</p>
+          <h2 style={{ marginBottom: 18 }}>Change password</h2>
+          <div className="grid" style={{ gridTemplateColumns: "1fr" }}>
+            <label className="field">Current password<input name="current_password" type="password" autoComplete="current-password" required /></label>
+            <label className="field">New password<input name="new_password" type="password" minLength={8} autoComplete="new-password" required /></label>
+            <label className="field">Repeat new password<input name="confirm" type="password" minLength={8} autoComplete="new-password" required /></label>
+            <button className="btn primary">Change password</button>
+          </div>
+        </form>
+      </div>
     </>
   );
 }

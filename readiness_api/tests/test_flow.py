@@ -207,6 +207,19 @@ def test_photo_upload(client):
                        files={"file": ("a.txt", b"hi", "text/plain")}).status_code == 415
 
 
+def test_cover_is_newest_inspection_photo(client):
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    other = client.post("/properties", json={**VILLA, "code": "NOPHOTO-1"}).json()["id"]
+    assert client.get(f"/properties/{pid}").json()["cover_url"] is None
+    insp = client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A"}).json()
+    client.post(f"/inspections/{insp['id']}/photos", files={"file": ("a.png", b"\x89PNG....", "image/png")})
+    newest = client.post(f"/inspections/{insp['id']}/photos", files={"file": ("b.png", b"\x89PNG....", "image/png")}).json()["url"]
+    covers = {p["id"]: p["cover_url"] for p in client.get("/properties").json()}
+    assert covers == {pid: newest, other: None}
+    assert client.get(f"/properties/{pid}").json()["cover_url"] == newest
+    assert client.get(f"/properties/{pid}/readiness").json()["property"]["cover_url"] == newest
+
+
 def test_prices_must_be_above_zero(client, sent):
     pid = client.post("/properties", json=VILLA).json()["id"]
     client.post("/vendors", json={"name": "Shop", "email": "s@example.com", "categories": ["*"]})
