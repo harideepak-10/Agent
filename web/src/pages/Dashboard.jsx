@@ -2,9 +2,8 @@ import { Link } from "react-router-dom";
 import { get } from "../api";
 import { STAFF, useAuth } from "../auth";
 import Icon from "../icons";
-import { ago, Cover, Loading, money, PR_LABEL, STAGES, useLoad, words } from "../ui";
+import { ago, Cover, Loading, money, useLoad } from "../ui";
 
-const EVENT_LABEL = { approved: "Approved", sent: "Sent to vendor", pending_approval: "Plan created", quote_review: "Vendor accepted" };
 const greet = () => { const h = new Date().getHours(); return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; };
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -42,11 +41,11 @@ export default function Dashboard() {
   }
   const decisions = tasks.filter((t) => !["Inspection", "Needs found"].includes(t.tag)).length;
 
-  const activity = prs.flatMap((pr) => pr.events.map((e) => ({ ...e, pr, p: byId[pr.property_id] })))
-    .sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 7);
+  // Properties that are fully set up, newest first.
+  const readyList = props.filter((p) => p.stage === "ready")
+    .sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at)).slice(0, 7);
   const spent = prs.filter((p) => ["confirmed", "dispatched", "delivered", "installed"].includes(p.status))
     .reduce((s, p) => s + (p.quoted_total ?? p.estimate_total), 0);
-  const heroPhoto = props.find((p) => p.cover_url);
 
   const summary = staff
     ? [decisions ? `${plural(decisions, "decision")} waiting on you` : "Nothing waiting on you",
@@ -57,7 +56,7 @@ export default function Dashboard() {
   return (
     <div className="dash">
       <section className="hero">
-        {heroPhoto ? <Cover p={heroPhoto} className="hero-bg" /> : <div className="hero-bg hero-art" />}
+        <img className="hero-bg" src={`${import.meta.env.BASE_URL}img/home-hero.jpg`} alt="" />
         <div className="hero-in">
           <p className="eyebrow">{new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })}</p>
           <h1>{greet()}, <em>{user.name.split(" ")[0]}</em>.</h1>
@@ -101,33 +100,18 @@ export default function Dashboard() {
         </section>
 
         <section className="card">
-          <header className="card-head"><div><p className="eyebrow">Latest</p><h2>Activity</h2></div></header>
-          {activity.length ? (
-            <ol className="feed">{activity.map((e, i) => (
-              <li key={i}><i className={`dot s-${e.status}`} />
-                <div><b>{EVENT_LABEL[e.status] || PR_LABEL[e.status] || words(e.status)}</b> <span className="muted">· {e.pr.number} · {e.pr.vendor_name}</span>
-                  <small>{e.p?.name}{e.actor ? ` · ${e.actor}` : ""} · {ago(e.at)}</small></div>
+          <header className="card-head"><div><p className="eyebrow">Guest-ready</p><h2>Ready properties</h2></div></header>
+          {readyList.length ? (
+            <ol className="feed">{readyList.map((p) => (
+              <li key={p.id}><i className="dot s-installed" />
+                <Link to={`/properties/${p.id}`} className="feed-link"><b>{p.name}</b> <span className="muted">is ready for guests</span>
+                  <small>{[p.city, p.code].filter(Boolean).join(" · ")} · {ago(p.updated_at)}</small></Link>
               </li>))}
             </ol>
-          ) : <p className="muted pad">Orders and deliveries will show here.</p>}
+          ) : <p className="muted pad">Properties show here once everything is installed and they're ready for guests.</p>}
         </section>
       </div>
 
-      <section className="card pipeline-card">
-        <header className="card-head"><div><p className="eyebrow">Portfolio</p><h2>Where every property stands</h2></div>
-          <Link className="link-arrow" to="/properties">All properties <Icon name="arrow" size={15} /></Link></header>
-        <div className="pipeline">
-          {STAGES.map(([k, label], i) => {
-            const list = props.filter((p) => p.stage === k);
-            return (
-              <div key={k} className={`lane ${list.length ? "" : "empty"}`}>
-                <Link to={`/properties?stage=${k}`} className="lane-head"><small>{String(i + 1).padStart(2, "0")}</small><span>{label}</span><b>{list.length}</b></Link>
-                {list.slice(0, 3).map((p) => <Link key={p.id} to={`/properties/${p.id}`} className="lane-item"><Cover p={p} className="dot-cover" /><span>{p.name}<small>{p.city || p.code}</small></span></Link>)}
-                {list.length > 3 && <Link className="lane-more" to={`/properties?stage=${k}`}>+{list.length - 3} more</Link>}
-              </div>);
-          })}
-        </div>
-      </section>
     </div>
   );
 }
