@@ -27,7 +27,7 @@ export const initials = (name) => String(name || "?").split(/\s+/).filter(Boolea
 
 // ---------------------------------------------------------------- property cover
 
-const TONES = [["#3B2F22", "#16120E"], ["#2C3330", "#121614"], ["#3A2A24", "#150F0C"], ["#2E2C35", "#121117"], ["#36321F", "#13120B"], ["#26303A", "#0F1317"]];
+const TONES = [["#EFE4D2", "#E2D3BB"], ["#E5E8E1", "#D3D9CF"], ["#F0E1D8", "#E0CBBD"], ["#E7E3EC", "#D5CFDD"], ["#EEE8D3", "#DDD4B6"], ["#E1E7EC", "#CDD6DE"]];
 const hash = (s) => [...String(s)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
 
 /** The property's newest inspection photo, or a drawn placeholder in a tone picked from its code. */
@@ -40,7 +40,7 @@ export function Cover({ p, className = "" }) {
   return (
     <div className={`cover art ${className}`} style={{ background: `radial-gradient(120% 90% at 20% 10%, ${a}, ${b})` }}>
       <svg viewBox="0 0 200 120" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-        <g fill="none" stroke="rgba(201,169,110,.28)" strokeWidth=".6">
+        <g fill="none" stroke="rgba(140,110,60,.35)" strokeWidth=".6">
           <path d="M40 120V62l40-30 40 30v58M80 32v-8h10v15M64 120V88h32v32M58 70h12v10H58zM90 70h12v10H90z" />
           <path d="M120 120V78l28-20 28 20v42M138 120v-22h20v22" />
           <path d="M0 120h200" />
