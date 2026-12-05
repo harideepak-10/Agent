@@ -95,6 +95,12 @@ curl "$API/purchase-requests?property_id=1&status=pending_approval" -H "$AUTH"
 curl -X POST $API/purchase-requests/1/approve -H "$AUTH" -H "Content-Type: application/json" -d '{"approved_by":"Deepak"}'
 ```
 
+## Connections
+
+Step-by-step setup for AI, email, WhatsApp and courier tracking is in
+[SETUP-CONNECTIONS.md](../SETUP-CONNECTIONS.md). Admins can see what's switched on, and send a test, on the web
+app's **Setup → Connections** page (`GET /system/connections`, `POST /system/connections/{key}/test`).
+
 ## Buying channels
 
 **Vendor by email / WhatsApp** — set the SMTP and/or WhatsApp variables. The vendor gets the item list and a private
