@@ -1,6 +1,7 @@
 import { get, patch, post } from "../api";
 import Icon from "../icons";
 import { Check, Field, formToObject, initials, Loading, Modal, useLoad, useModal, useToast } from "../ui";
+import { hours, VsCatalog } from "./Reports";
 
 const CHANNELS = [["email", "Email"], ["whatsapp", "WhatsApp"], ["email_and_whatsapp", "Email and WhatsApp"], ["online_store", "Online store"]];
 const CHANNEL_ICON = { email: "mail", whatsapp: "chat", email_and_whatsapp: "chat", online_store: "globe" };
@@ -8,7 +9,10 @@ const CHANNEL_ICON = { email: "mail", whatsapp: "chat", email_and_whatsapp: "cha
 export default function Vendors() {
   const toast = useToast();
   const [modal, open] = useModal();
-  const { data, error, reload } = useLoad(() => get("/vendors?include_inactive=true"), []);
+  const { data, error, reload } = useLoad(async () => {
+    const [list, scores] = await Promise.all([get("/vendors?include_inactive=true"), get("/reports/vendors").catch(() => [])]);
+    return list.map((v) => ({ ...v, score: scores.find((s) => s.vendor_id === v.id) }));
+  }, []);
 
   const form = (v = {}) => open((close) => (
     <Modal title={v.id ? `Edit ${v.name}` : "Add a vendor"} ok={v.id ? "Save" : "Add vendor"} wide onClose={close}
@@ -52,6 +56,7 @@ export default function Vendors() {
               {v.whatsapp && <span><Icon name="phone" size={15} /><span>{v.whatsapp}</span></span>}
               <span><Icon name="pin" size={15} /><span>{(v.cities || []).join(", ") || "Everywhere"}</span></span>
             </div>
+            <Scorecard s={v.score} />
             <div className="vfoot"><span className="prio">Priority<b>{v.priority}</b></span>
               <button className="btn ghost sm" onClick={() => form(v)}><Icon name="edit" size={14} />Edit</button></div>
           </article>))}
@@ -62,5 +67,18 @@ export default function Vendors() {
       )}
       {modal}
     </>
+  );
+}
+
+/** How the vendor has done so far, from the requests sent to them. */
+function Scorecard({ s }) {
+  if (!s || !s.asked) return <p className="score none">No requests sent yet.</p>;
+  return (
+    <dl className="score">
+      <div><dt>Replied</dt><dd>{s.replied} of {s.asked}</dd></div>
+      <div><dt>Reply time</dt><dd>{hours(s.median_reply_hours)}</dd></div>
+      <div><dt>Orders won</dt><dd>{s.won}</dd></div>
+      <div><dt>Prices</dt><dd><VsCatalog x={s.vs_catalog} /></dd></div>
+    </dl>
   );
 }

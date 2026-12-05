@@ -281,6 +281,7 @@ export default function PropertyDetail() {
                 {p.owner_phone && <a href={`tel:${p.owner_phone}`}><Icon name="phone" size={14} />{p.owner_phone}</a>}
                 {p.owner_email && <a href={`mailto:${p.owner_email}`}><Icon name="mail" size={14} />{p.owner_email}</a>}</div>}
             </div>)}
+          {staff && <OwnerShare p={p} onChange={reload} />}
           {photos.length > 0 && (
             <div className="aside-card">
               <small className="eyebrow">Latest photos</small>
@@ -315,6 +316,41 @@ function AddItemFields() {
       <label className="field">Price each<input name="unit_price_estimate" type="number" min="0.01" step="0.01" required value={price}
         onChange={(e) => setPrice(e.target.value)} />{product && Number(price) === product.unit_price_estimate && <span className="price-hint">Catalog price</span>}</label>
       <Field name="detail" label="Why" type="textarea" wide />
+    </div>
+  );
+}
+
+/** A private, read-only progress page for the owner: make it, copy or email it, or turn it off. */
+function OwnerShare({ p, onChange }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const run = async (fn) => { setBusy(true); try { await fn(); } catch (e) { toast(e.message, "error"); } setBusy(false); };
+  const make = (sendEmail = false) => run(async () => {
+    const r = await post(`/properties/${p.id}/owner-link`, { send_email: sendEmail });
+    if (r.error) toast(r.error, "error");
+    else toast(r.emailed ? `Link emailed to ${p.owner_email}` : "Owner link ready");
+    onChange();
+  });
+  const copy = () => run(async () => { await navigator.clipboard.writeText(p.owner_link); toast("Link copied"); });
+  const stop = () => run(async () => { await del(`/properties/${p.id}/owner-link`); toast("Owner link turned off"); onChange(); });
+
+  return (
+    <div className="aside-card owner-share">
+      <small className="eyebrow">Share with owner</small>
+      {p.owner_link ? <>
+        <p className="muted">The owner can follow progress on this private page. It doesn't show prices per item or vendors.</p>
+        <input className="share-link" readOnly value={p.owner_link} onFocus={(e) => e.target.select()} aria-label="Owner link" />
+        <div className="share-actions">
+          <button className="btn ghost sm" onClick={copy} disabled={busy}><Icon name="clipboard" size={14} />Copy</button>
+          <a className="btn ghost sm" href={p.owner_link} target="_blank" rel="noopener noreferrer"><Icon name="globe" size={14} />Open</a>
+          <button className="btn ghost sm" onClick={() => make(true)} disabled={busy || !p.owner_email}
+            title={p.owner_email ? `Email it to ${p.owner_email}` : "Add the owner's email in Details first"}><Icon name="mail" size={14} />Email</button>
+          <button className="link-btn danger-link" onClick={stop} disabled={busy}>Turn off</button>
+        </div>
+      </> : <>
+        <p className="muted">Give the owner a private page to follow how the property is getting ready. No login needed.</p>
+        <button className="btn ghost block" onClick={() => make(false)} disabled={busy}><Icon name="user" size={16} />Make owner link</button>
+      </>}
     </div>
   );
 }

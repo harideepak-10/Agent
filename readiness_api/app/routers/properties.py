@@ -1,21 +1,25 @@
 from __future__ import annotations
 
+import secrets
 from collections import Counter
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..catalog import required_qty
 from .. import media
+from ..channels import ChannelError, send_email
 from ..config import settings
 from ..db import get_db
 from ..deps import get_property, anyone, staff
 from ..models import CatalogItem, Finding, FindingStatus, Inspection, InspectionPhoto, Property, PropertyStage, PurchaseRequest
 from ..schemas import ChecklistLine, PropertyCreate, PropertyOut, PropertyUpdate, ReadinessOut
 from ..services import reminders, stage
+from .owner_portal import owner_link
 
 router = APIRouter(prefix="/properties", tags=["Properties"], dependencies=[Depends(anyone)])
 
@@ -41,7 +45,8 @@ def _with_covers(db: Session, props: list[Property]) -> list[PropertyOut]:
         out.append(PropertyOut.model_validate(p).model_copy(update={
             "cover_url": covers.get(p.id), "has_photo": bool(p.photo_path), "last_inspected_at": at,
             "next_inspection_due": reminders.next_inspection_due(p, at),
-            "reinspect_default_days": settings.reinspect_every_days}))
+            "reinspect_default_days": settings.reinspect_every_days,
+            "owner_link": owner_link(p) if p.owner_token else None}))
     return out
 
 
@@ -89,6 +94,38 @@ def delete_property(prop: Property = Depends(get_property), db: Session = Depend
     keys = [prop.photo_path] + [ph.path for i in prop.inspections for ph in i.photos]
     db.delete(prop)
     media.remove(db, keys)
+    db.commit()
+
+
+class OwnerLinkIn(BaseModel):
+    send_email: bool = Field(False, description="Also email the link to the owner (needs owner email and SMTP)")
+
+
+@router.post("/{property_id}/owner-link", dependencies=[Depends(staff)],
+             summary="Make (or reuse) the owner's private progress link, and optionally email it")
+def share_with_owner(body: OwnerLinkIn, prop: Property = Depends(get_property), db: Session = Depends(get_db)):
+    if not prop.owner_token:
+        prop.owner_token = secrets.token_urlsafe(24)
+    db.commit()
+    link, emailed, error = owner_link(prop), False, None
+    if body.send_email:
+        if not prop.owner_email:
+            error = "Add the owner's email in Details first."
+        else:
+            try:
+                send_email(prop.owner_email, f"Progress on {prop.name}",
+                           f"Hello {prop.owner_name or ''},\n\nYou can follow how {prop.name} is getting ready for guests "
+                           f"here. The page updates as work moves along:\n{link}\n\n{settings.company_name}")
+                emailed = True
+            except ChannelError as e:
+                error = str(e)
+    return {"link": link, "emailed": emailed, "error": error}
+
+
+@router.delete("/{property_id}/owner-link", status_code=204, dependencies=[Depends(staff)],
+               summary="Turn off the owner's link (a new one can be made later)")
+def stop_sharing(prop: Property = Depends(get_property), db: Session = Depends(get_db)):
+    prop.owner_token = None
     db.commit()
 
 

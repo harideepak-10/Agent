@@ -25,13 +25,31 @@ export default function Inspect() {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
 
-  // Items marked "not needed" last time start out that way.
+  // Items marked "not needed" last time start out that way. An unsent inspection saved on this device comes back.
+  const draftKey = `inspect-draft-${id}`;
+  const [restored, setRestored] = useState(false);
   useEffect(() => {
     if (!data) return;
     const init = {};
     for (const c of data.checklist) if (c.not_needed) init[c.catalog_item_id] = { na: true, damaged: "0" };
-    setCounts(init);
-  }, [data]);
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(draftKey) || "null"); } catch { /* ignore */ }
+    const entered = saved && (saved.notes || saved.extras?.length || Object.entries(saved.counts || {}).some(([cid, e]) =>
+      (e.present !== undefined && e.present !== "") || e.notes || Boolean(e.na) !== Boolean(init[cid]?.na)));
+    if (entered) {
+      setCounts({ ...init, ...saved.counts }); setExtras(saved.extras || []); setNotes(saved.notes || "");
+      toast(`Picked up where you left off (saved ${new Date(saved.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}).`);
+    } else {
+      setCounts(init);
+    }
+    setRestored(true);
+  }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Save as the inspector goes, so a lost connection or a closed tab doesn't lose the work. Photos aren't saved here.
+  useEffect(() => {
+    if (!restored) return;
+    try { localStorage.setItem(draftKey, JSON.stringify({ counts, extras, notes, at: Date.now() })); } catch { /* storage full */ }
+  }, [counts, extras, notes, restored, draftKey]);
 
   const grouped = useMemo(() => {
     const g = {};
@@ -86,8 +104,11 @@ export default function Inspect() {
       const insp = await post(`/properties/${id}/inspections`, { general_notes: notes.trim() || null, items, submit: false });
       for (const f of photos) { const fd = new FormData(); fd.append("file", f); await upload(`/inspections/${insp.id}/photos`, fd); }
       setResult(await post(`/inspections/${insp.id}/submit`));
+      localStorage.removeItem(draftKey);
       window.scrollTo(0, 0);
-    } catch (err) { toast(err.message, "error"); }
+    } catch (err) {
+      toast(navigator.onLine ? err.message : "You're offline. Everything you entered is saved on this device; submit again when you're back online.", "error");
+    }
     setBusy(false);
   };
 

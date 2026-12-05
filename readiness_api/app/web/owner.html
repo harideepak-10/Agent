@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex" />
+<title>Your property</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;1,300&family=Jost:wght@300;400;500&display=swap" rel="stylesheet" />
+<style>
+  :root { color-scheme:light; --bg:#F6F1E9; --card:#FFFFFF; --raise:#F1EBE1; --text:#3B2F22; --ink:#231C14; --muted:#776C5F; --faint:#A39889;
+    --gold:#B08A4E; --gold2:#8A6A35; --gold-t:rgba(176,138,78,.1); --line:rgba(70,52,28,.1); --line2:rgba(176,138,78,.4);
+    --green:#3D7A50; --green-t:rgba(61,122,80,.1); --warn:#B0443A; --warn-t:rgba(176,68,58,.09);
+    --display:"Cormorant Garamond",Georgia,serif; --body:"Jost","Segoe UI",system-ui,sans-serif; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:400 16px/1.6 var(--body); font-variant-numeric:lining-nums; -webkit-font-smoothing:antialiased; }
+  header { background:#FFFFFF; border-bottom:1px solid var(--line); padding:22px 24px; text-align:center; }
+  header strong { display:block; font:300 1.35rem var(--display); letter-spacing:.22em; text-transform:uppercase; color:var(--ink); }
+  header span { display:block; margin-top:4px; font-size:.66rem; letter-spacing:.2em; text-transform:uppercase; color:var(--gold); }
+  main { max-width:760px; margin:0 auto; padding:28px 18px 56px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:14px; box-shadow:0 1px 2px rgba(70,52,28,.05), 0 14px 32px -20px rgba(70,52,28,.28); padding:26px 24px; margin-bottom:18px; }
+  h1 { font:400 2.4rem/1.1 var(--display); color:var(--ink); margin:0; }
+  h2 { font:500 1.5rem/1.25 var(--display); color:var(--ink); margin:0 0 14px; padding-top:18px; background:linear-gradient(var(--gold),var(--gold)) no-repeat 0 0/32px 1px; }
+  p { margin:0 0 8px; }
+  .muted { color:var(--muted); font-size:.9rem; }
+  .hero { padding:0; overflow:hidden; }
+  .hero img { display:block; width:100%; height:240px; object-fit:cover; }
+  [hidden] { display:none !important; }
+  .hero .in { padding:24px; }
+  .chip { display:inline-flex; align-items:center; gap:6px; font:500 .72rem var(--body); padding:4px 11px; border-radius:99px; background:var(--gold-t); color:var(--gold2); margin-bottom:10px; }
+  .chip.ready { background:var(--green-t); color:var(--green); }
+  ol.steps { list-style:none; margin:0; padding:0; display:grid; gap:0; }
+  ol.steps li { position:relative; display:grid; grid-template-columns:28px 1fr; gap:14px; padding:0 0 18px; }
+  ol.steps li:last-child { padding-bottom:0; }
+  ol.steps li::before { content:""; position:absolute; left:13px; top:26px; bottom:0; width:2px; background:var(--raise); }
+  ol.steps li:last-child::before { display:none; }
+  ol.steps li.done::before { background:var(--gold); }
+  ol.steps i { width:28px; height:28px; border-radius:50%; display:grid; place-items:center; font:500 .78rem var(--body); font-style:normal; background:var(--raise); color:var(--faint); position:relative; z-index:1; }
+  ol.steps li.done i { background:var(--gold); color:#fff; }
+  ol.steps li.now i { background:#fff; color:var(--gold2); box-shadow:inset 0 0 0 2px var(--gold); }
+  ol.steps b { display:block; font-weight:500; color:var(--ink); line-height:28px; }
+  ol.steps li:not(.now) span { display:none; }
+  ol.steps span { font-size:.88rem; color:var(--muted); }
+  .rows { list-style:none; margin:0; padding:0; }
+  .rows li { display:flex; justify-content:space-between; gap:14px; padding:11px 0; border-bottom:1px solid var(--line); }
+  .rows li:last-child { border-bottom:0; }
+  .rows .st { font-size:.8rem; color:var(--gold2); white-space:nowrap; }
+  .rows .ok { color:var(--green); }
+  .facts { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:14px; }
+  .facts div { background:var(--raise); border-radius:12px; padding:14px 16px; }
+  .facts small { display:block; font-size:.66rem; letter-spacing:.18em; text-transform:uppercase; color:var(--muted); }
+  .facts b { display:block; font:400 1.5rem/1.3 var(--display); color:var(--ink); }
+  .photos { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; }
+  .photos img { width:100%; aspect-ratio:4/3; object-fit:cover; border-radius:10px; display:block; }
+  .error { background:var(--warn-t); border-left:2px solid var(--warn); color:var(--warn); padding:12px 16px; }
+  footer { text-align:center; font-size:.8rem; color:var(--faint); }
+  @media (max-width:560px) { header { padding:18px; } header strong { font-size:1.1rem; letter-spacing:.14em; } section { padding:20px 18px; } h1 { font-size:2rem; } .hero img { height:190px; } }
+</style>
+</head>
+<body>
+<header><strong id="company">Your property</strong><span>Property progress</span></header>
+<main>
+  <div id="err" class="error" hidden></div>
+  <div id="page" hidden>
+    <section class="hero">
+      <img id="cover" alt="" hidden />
+      <div class="in">
+        <span id="stage" class="chip"></span>
+        <h1 id="name"></h1>
+        <p id="where" class="muted"></p>
+      </div>
+    </section>
+    <section><h2>Progress</h2><ol id="steps" class="steps"></ol></section>
+    <section id="needs-box" hidden><h2>Still to do</h2><ul id="needs" class="rows"></ul></section>
+    <section><h2>At a glance</h2><div id="facts" class="facts"></div><p id="summary" class="muted" style="margin-top:16px" hidden></p></section>
+    <section id="done-box" hidden><h2>Done recently</h2><ul id="done" class="rows"></ul></section>
+    <section id="photos-box" hidden><h2>From the last inspection</h2><div id="photos" class="photos"></div></section>
+    <footer>This page updates as work moves along. It's private: only people with the link can see it.</footer>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const day = (iso) => new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+const qty = (n) => (Number.isInteger(n) ? n : Number(n).toFixed(1));
+
+fetch(location.pathname.replace(/\/$/, "") + "/data").then(async (r) => {
+  if (!r.ok) throw new Error(r.status === 404 ? "This link isn't valid any more. Ask the team for a new one." : "Couldn't load the page. Please try again.");
+  return r.json();
+}).then((d) => {
+  document.title = `${d.name} · ${d.company}`;
+  $("company").textContent = d.company;
+  $("name").textContent = d.name;
+  $("where").textContent = d.address || d.city || "";
+  if (d.cover_url) { $("cover").src = d.cover_url; $("cover").hidden = false; }
+  const ready = d.stage === "ready";
+  $("stage").textContent = ready ? "Guest-ready" : `Step ${d.step + 1} of ${d.steps.length}: ${d.steps[d.step].label}`;
+  $("stage").classList.toggle("ready", ready);
+  $("steps").innerHTML = d.steps.map((s, i) => {
+    const cls = i < d.step || (ready && i === d.step) ? "done" : i === d.step ? "now" : "";
+    return `<li class="${cls}"><i>${cls === "done" ? "&#10003;" : i + 1}</i><div><b>${esc(s.label)}</b><span>${esc(s.about)}</span></div></li>`;
+  }).join("");
+
+  if (d.needs.length) {
+    $("needs-box").hidden = false;
+    $("needs").innerHTML = d.needs.map((n) => `<li><span>${esc(n.name)} <span class="muted">× ${qty(n.qty)}</span></span><span class="st">${esc(n.status)}</span></li>`).join("");
+  }
+  const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: d.currency, maximumFractionDigits: 0 });
+  const facts = [
+    ["Last inspected", d.last_inspection ? day(d.last_inspection.at) : "Not yet"],
+    ["Next inspection", d.next_inspection_due ? day(d.next_inspection_due) : ready ? "Not scheduled" : "After setup"],
+    ["Spent so far", money.format(d.spent)],
+  ];
+  $("facts").innerHTML = facts.map(([k, v]) => `<div><small>${k}</small><b>${esc(v)}</b></div>`).join("");
+  if (d.last_inspection?.summary && !ready) { $("summary").textContent = `From the last inspection: ${d.last_inspection.summary}`; $("summary").hidden = false; }
+  if (d.done.length) {
+    $("done-box").hidden = false;
+    $("done").innerHTML = d.done.map((n) => `<li><span>${esc(n.name)} <span class="muted">× ${qty(n.qty)}</span></span><span class="st ok">Done</span></li>`).join("");
+  }
+  if (d.photos.length) {
+    $("photos-box").hidden = false;
+    $("photos").innerHTML = d.photos.map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="Inspection photo" loading="lazy" /></a>`).join("");
+  }
+  $("page").hidden = false;
+}).catch((e) => { $("err").textContent = e.message; $("err").hidden = false; });
+</script>
+</body>
+</html>

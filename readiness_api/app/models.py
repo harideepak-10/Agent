@@ -127,6 +127,8 @@ class Property(Base):
     # Inspect again this many days after the last inspection once the property is ready.
     # None = the default (REINSPECT_EVERY_DAYS); 0 = never.
     reinspect_every_days: Mapped[Optional[int]] = mapped_column(Integer)
+    # Private read-only link for the owner (/owner/p/{token}). None = not shared.
+    owner_token: Mapped[Optional[str]] = mapped_column(String(64), unique=True, index=True)
     stage: Mapped[PropertyStage] = mapped_column(Enum(PropertyStage), default=PropertyStage.awaiting_inspection)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

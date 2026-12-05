@@ -64,6 +64,7 @@ class PropertyOut(PropertyBase, ORM):
     last_inspected_at: Optional[datetime] = None
     next_inspection_due: Optional[datetime] = Field(None, description="When a ready property should be inspected again")
     reinspect_default_days: int = Field(0, description="The default used when reinspect_every_days is empty")
+    owner_link: Optional[str] = Field(None, description="Private read-only page for the owner, if shared")
     created_at: datetime
     updated_at: datetime
 

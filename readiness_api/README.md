@@ -66,6 +66,8 @@ Account endpoints: `POST /auth/login` · `GET /auth/me` · `POST /auth/password`
 | Vendors | `GET/POST /vendors` · `GET/PATCH/DELETE /vendors/{id}` |
 | Purchasing | `GET /purchase-requests` · `POST /properties/{id}/purchase-requests` · `POST /properties/{id}/purchase-requests/auto` · `GET /purchase-requests/{id}` · `POST …/approve` · `…/reject` · `…/cancel` · `…/resend` · `…/quote` · `…/status` · `…/refresh` |
 | Vendor link | `GET /vendor/r/{token}` (page) · `GET …/data` · `POST …/quote` · `POST …/status` |
+| Reports | `GET /reports/summary` · `GET /reports/vendors` · `GET /reports/purchases.csv` |
+| Owner link | `POST/DELETE /properties/{id}/owner-link` · `GET /owner/p/{token}` (page) · `GET …/data` |
 | Webhook | `POST /webhooks/store` (header `X-Webhook-Secret`) |
 
 Full interactive docs: `/docs`.
@@ -140,6 +142,27 @@ Every `REMINDER_CHECK_MINUTES` (15) the API also:
 Each reminder goes out once. With email set up, approvals, vendor replies, problems, deliveries and inspections
 due are also emailed to admins and managers (`NOTIFY_TEAM_BY_EMAIL=false` to stop; links use `APP_URL`, which
 defaults to the first `ALLOWED_ORIGINS` entry). Admins can run the check at once with `POST /system/reminders/run`.
+
+## Reports
+
+Admins and managers get a **Reports** page: money spent per month, by category and by property, how much was saved
+against catalog prices, what's waiting to be ordered, and the typical days from first inspection to guest-ready.
+Each vendor has a scorecard (replies, reply time, orders won, price against catalog, delivery time), also shown on
+the Vendors page. API: `GET /reports/summary?months=12`, `GET /reports/vendors`, `GET /reports/purchases.csv`
+(every ordered line, for a spreadsheet).
+
+## Owner link
+
+On a property page, **Share with owner** makes a private link (`/owner/p/{token}`) the owner can open without
+signing in. It shows the progress steps, what's still to do, last and next inspection, money spent and recent
+inspection photos, but never which vendors are used. The link can be emailed to the owner, copied, or turned off
+(`POST` / `DELETE /properties/{id}/owner-link`).
+
+## Install on a phone, and offline
+
+The web app is installable (Add to Home Screen) and caches itself plus the last data it loaded, so pages still open
+with a weak signal; a banner says when you're offline. An inspection in progress is saved on the device as you go
+and comes back if the page is closed (photos have to be added again). Sending still needs a connection.
 
 ## Run locally
 

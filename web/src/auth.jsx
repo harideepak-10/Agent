@@ -7,7 +7,10 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [ready, setReady] = useState(false);
 
-  const logout = useCallback(() => { tokenStore.set(null); setUser(null); }, []);
+  const logout = useCallback(() => {
+    tokenStore.set(null); setUser(null);
+    navigator.serviceWorker?.controller?.postMessage("clear-data");   // forget saved pages on this device
+  }, []);
 
   useEffect(() => {
     setUnauthorizedHandler(logout);

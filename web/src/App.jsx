@@ -14,6 +14,7 @@ import Login from "./pages/Login";
 import Notifications from "./pages/Notifications";
 import Properties from "./pages/Properties";
 import PropertyDetail from "./pages/PropertyDetail";
+import Reports from "./pages/Reports";
 import Purchases from "./pages/Purchases";
 import Users from "./pages/Users";
 import Vendors from "./pages/Vendors";
@@ -46,10 +47,21 @@ function useUnread() {
   return n;
 }
 
+function useOnline() {
+  const [online, setOnline] = useState(navigator.onLine);
+  useEffect(() => {
+    const on = () => setOnline(true), off = () => setOnline(false);
+    window.addEventListener("online", on); window.addEventListener("offline", off);
+    return () => { window.removeEventListener("online", on); window.removeEventListener("offline", off); };
+  }, []);
+  return online;
+}
+
 function Shell({ children }) {
   const { user, logout, can } = useAuth();
   const pending = usePending();
   const unread = useUnread();
+  const online = useOnline();
   const loc = useLocation();
   useEffect(() => { window.scrollTo(0, 0); }, [loc.pathname]);
 
@@ -60,6 +72,7 @@ function Shell({ children }) {
       ...(can("admin") ? [["/users", "users", "Team"], ["/connections", "plug", "Connections"]] : [])]]] : []),
   ];
   const flat = groups.flatMap(([, items]) => items);   // the phone tab bar; the bell sits in the top bar there
+  if (can(...STAFF)) groups[0][1].push(["/reports", "chart", "Reports"]);
   groups[0][1].push(["/notifications", "bell", "Notifications", false, unread]);
   const link = ([to, icon, label, end, badge]) => (
     <NavLink key={to} to={to} end={end}>
@@ -95,7 +108,10 @@ function Shell({ children }) {
         </span>
       </header>
 
-      <main className="view" key={loc.pathname}>{children}</main>
+      <main className="view" key={loc.pathname}>
+        {!online && <div className="offline" role="status"><Icon name="alert" size={16} />You're offline. You can still look around and fill in an inspection; saving and sending wait for a connection.</div>}
+        {children}
+      </main>
 
       <nav className="tabbar" aria-label="Main">{flat.slice(0, 5).map(link)}</nav>
     </div>
@@ -119,6 +135,7 @@ export default function App() {
         <Route path="/properties/:id" element={<PropertyDetail />} />
         <Route path="/properties/:id/inspect" element={<Inspect />} />
         <Route path="/purchases" element={<Guard roles={STAFF}><Purchases /></Guard>} />
+        <Route path="/reports" element={<Guard roles={STAFF}><Reports /></Guard>} />
         <Route path="/vendors" element={<Guard roles={STAFF}><Vendors /></Guard>} />
         <Route path="/catalog" element={<Guard roles={STAFF}><Catalog /></Guard>} />
         <Route path="/users" element={<Guard roles={["admin"]}><Users /></Guard>} />
