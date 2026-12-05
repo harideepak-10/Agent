@@ -21,7 +21,8 @@ from .config import settings
 from .db import SessionLocal, engine, get_db
 from .llm import get_llm
 from .models import StoredFile
-from .routers import accounts, catalog, findings, inspections, properties, purchasing, system, vendor_portal, vendors
+from .routers import (accounts, catalog, findings, inspections, notifications, properties, purchasing, system,
+                      vendor_portal, vendors)
 
 logging.basicConfig(level=logging.INFO)
 
@@ -34,11 +35,33 @@ async def lifespan(_: FastAPI):
         accounts.ensure_admin(db)
     os.makedirs(settings.upload_dir, exist_ok=True)
     tasks = [asyncio.create_task(_tracking_loop())] if settings.aftership_api_key else []
+    if settings.reminder_check_minutes > 0:
+        tasks.append(asyncio.create_task(_reminder_loop()))
     if settings.keep_awake_minutes > 0:
         tasks.append(asyncio.create_task(_keep_awake_loop()))
     yield
     for task in tasks:
         task.cancel()
+
+
+async def _reminder_loop():
+    """Reminders, re-inspections and team emails (services/reminders.py)."""
+    from .services import reminders
+
+    def run():
+        with SessionLocal() as db:
+            done = reminders.run(db)
+            db.commit()
+            return done
+    await asyncio.sleep(60)          # let start-up finish first
+    while True:
+        try:
+            done = await asyncio.to_thread(run)
+            if any(done.values()):
+                logging.getLogger(__name__).info("reminders: %s", done)
+        except Exception:     # keep the loop alive
+            logging.getLogger(__name__).exception("reminders failed")
+        await asyncio.sleep(max(settings.reminder_check_minutes, 1) * 60)
 
 
 async def _keep_awake_loop():
@@ -84,7 +107,7 @@ app = FastAPI(
 app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins, allow_methods=["*"], allow_headers=["*"])
 
 for r in (accounts.router, properties.router, catalog.router, inspections.router, findings.router, vendors.router,
-          purchasing.router, purchasing.webhooks, vendor_portal.router, system.router):
+          purchasing.router, purchasing.webhooks, vendor_portal.router, system.router, notifications.router):
     app.include_router(r)
 
 @app.get("/media/{key:path}", include_in_schema=False)

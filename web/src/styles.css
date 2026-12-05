@@ -575,3 +575,26 @@ details.cat[open] > summary .icon { transform: rotate(180deg); }
 .conn-result.ok { background: var(--green-t); color: var(--green); }
 .conn-result.bad { background: var(--red-t); color: var(--red); }
 .conn .vfoot { margin-top: auto; }
+
+/* ---- Notifications */
+.mobile-top-r { display: flex; align-items: center; gap: 6px; }
+.icon-btn.bell { position: relative; }
+.icon-btn.bell .badge { position: absolute; top: 1px; right: 0; margin: 0; min-width: 16px; height: 16px; padding: 0 4px; font-size: .6rem; line-height: 16px; }
+.notes-card { margin-bottom: 18px; }
+.notes { list-style: none; margin: 0; padding: 0 12px 12px; }
+.notes a, .notes li > div { display: flex; align-items: flex-start; gap: 14px; padding: 14px; border-radius: 12px; color: var(--text); transition: background .2s var(--ease); }
+.notes a:hover { background: var(--bg2); color: var(--text); }
+.notes a:hover .t-go { transform: translateX(3px); color: var(--gold-d); }
+.notes .t-go { align-self: center; }
+.notes li.unread a, .notes li.unread > div { background: rgba(176,138,78,.07); }
+.note-icon { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 11px; background: var(--raise); color: var(--muted); }
+.note-icon.k-approval, .note-icon.k-decide, .note-icon.k-quote { background: var(--gold-t2); color: var(--gold-d); }
+.note-icon.k-problem { background: var(--red-t); color: var(--red); }
+.note-icon.k-delivery { background: var(--blue-t); color: var(--blue); }
+.note-icon.k-ready { background: var(--green-t); color: var(--green); }
+.note-icon.k-reinspect { background: rgba(196,140,40,.12); color: #8C5E12; }
+.note-body { flex: 1; min-width: 0; display: grid; gap: 3px; line-height: 1.4; }
+.note-body small { color: var(--faint); font-size: .74rem; letter-spacing: .02em; }
+.note-body b { font-weight: 500; color: var(--ink); }
+.note-body .muted { font-size: .85rem; }
+.due { color: #8C5E12; font-weight: 600; }

@@ -36,6 +36,8 @@ class PropertyBase(BaseModel):
     site_contact_name: Optional[str] = None
     site_contact_phone: Optional[str] = None
     notes: Optional[str] = None
+    reinspect_every_days: Optional[int] = Field(
+        None, ge=0, le=3650, description="Inspect again this many days after the last inspection. Empty = the default, 0 = never")
 
 
 class PropertyCreate(PropertyBase):
@@ -59,6 +61,9 @@ class PropertyOut(PropertyBase, ORM):
     address: str
     cover_url: Optional[str] = Field(None, description="Uploaded property photo, else the newest inspection photo")
     has_photo: bool = Field(False, description="True when the cover is a photo uploaded for the property")
+    last_inspected_at: Optional[datetime] = None
+    next_inspection_due: Optional[datetime] = Field(None, description="When a ready property should be inspected again")
+    reinspect_default_days: int = Field(0, description="The default used when reinspect_every_days is empty")
     created_at: datetime
     updated_at: datetime
 

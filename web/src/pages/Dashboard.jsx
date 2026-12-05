@@ -2,9 +2,10 @@ import { Link } from "react-router-dom";
 import { get } from "../api";
 import { STAFF, useAuth } from "../auth";
 import Icon from "../icons";
-import { ago, Cover, Loading, money, useLoad } from "../ui";
+import { ago, Cover, day, Loading, money, useLoad } from "../ui";
 
 const greet = () => { const h = new Date().getHours(); return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; };
+const SOON = 7 * 24 * 3600 * 1000;   // show re-inspections a week before they are due
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export default function Dashboard() {
@@ -38,8 +39,13 @@ export default function Dashboard() {
   for (const p of props) {
     if (p.stage === "gaps_found" && staff) tasks.push({ icon: "sparkle", tag: "Needs found", title: "Create a buying plan", p, to: `/properties/${p.id}?tab=findings` });
     if (p.stage === "awaiting_inspection") tasks.push({ icon: "clipboard", tag: "Inspection", title: "Inspect the property", p, to: `/properties/${p.id}/inspect` });
+    const due = p.next_inspection_due && new Date(p.next_inspection_due);
+    if (due && due - Date.now() < SOON) {
+      tasks.push({ icon: "clipboard", tag: "Re-inspection", p, to: `/properties/${p.id}/inspect`,
+        title: due <= Date.now() ? "Inspect again: it's due" : `Inspect again by ${day(p.next_inspection_due)}` });
+    }
   }
-  const decisions = tasks.filter((t) => !["Inspection", "Needs found"].includes(t.tag)).length;
+  const decisions = tasks.filter((t) => !["Inspection", "Re-inspection", "Needs found"].includes(t.tag)).length;
 
   // Properties that are fully set up, newest first.
   const readyList = props.filter((p) => p.stage === "ready")

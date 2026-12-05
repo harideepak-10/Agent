@@ -32,6 +32,8 @@ class User(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    # Notifications newer than this are unread for this person.
+    notifications_seen_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
 
 class PropertyStage(str, enum.Enum):
@@ -122,6 +124,9 @@ class Property(Base):
     photo_path: Mapped[Optional[str]] = mapped_column(String(300))
     # Catalog items this property doesn't need (e.g. no lockbox because it has a smart lock).
     excluded_items: Mapped[list] = mapped_column(JSON, default=list)
+    # Inspect again this many days after the last inspection once the property is ready.
+    # None = the default (REINSPECT_EVERY_DAYS); 0 = never.
+    reinspect_every_days: Mapped[Optional[int]] = mapped_column(Integer)
     stage: Mapped[PropertyStage] = mapped_column(Enum(PropertyStage), default=PropertyStage.awaiting_inspection)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
@@ -186,6 +191,22 @@ class InspectionItem(Base):
 
     inspection: Mapped[Inspection] = relationship(back_populates="items")
     catalog_item: Mapped[Optional[CatalogItem]] = relationship()
+
+
+class Notification(Base):
+    """Something the team should know about or act on. Shown under the bell; important ones are also emailed."""
+    __tablename__ = "notifications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(30))              # approval, quote, problem, delivery, ready, reinspect …
+    title: Mapped[str] = mapped_column(String(300))
+    body: Mapped[Optional[str]] = mapped_column(Text)
+    link: Mapped[Optional[str]] = mapped_column(String(300))    # page in the web app, e.g. /properties/4?tab=purchases
+    property_id: Mapped[Optional[int]] = mapped_column(ForeignKey("properties.id", ondelete="CASCADE"), index=True)
+    audience: Mapped[str] = mapped_column(String(10), default="staff")   # staff (admins, managers) | all
+    # Stops the same reminder twice, e.g. "reinspect:4:17". Empty for one-off events.
+    key: Mapped[Optional[str]] = mapped_column(String(120), unique=True)
+    email_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
 class StoredFile(Base):

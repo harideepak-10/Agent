@@ -3,7 +3,7 @@ import { del, upload } from "../api";
 import Icon from "../icons";
 import { Field, formToObject } from "../ui";
 
-export const PROPERTY_NUMBERS = { numbers: ["bedrooms", "bathrooms", "beds", "max_guests"] };
+export const PROPERTY_NUMBERS = { numbers: ["bedrooms", "bathrooms", "beds", "max_guests", "reinspect_every_days"] };
 const MAX_MB = 10;
 
 /** The property fields of a submitted form, without the photo inputs. */
@@ -47,6 +47,8 @@ export default function PropertyFields({ p = {} }) {
       <Field name="owner_phone" label="Owner phone" value={p.owner_phone} />
       <Field name="site_contact_name" label="Site contact (for deliveries)" value={p.site_contact_name} />
       <Field name="site_contact_phone" label="Site contact phone" value={p.site_contact_phone} />
+      <Field name="reinspect_every_days" label="Inspect again every (days)" type="number" min={0} value={p.reinspect_every_days}
+        placeholder={`${p.reinspect_default_days ?? 90} (default)`} hint="Counted from the last inspection once the property is ready. 0 = never." />
       <Field name="notes" label="Notes" type="textarea" value={p.notes} wide />
     </div>
   );

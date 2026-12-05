@@ -75,6 +75,22 @@ async def save_upload(db: Session, file: UploadFile, folder: str) -> str:
     return key
 
 
+def load(db: Session, key: str) -> Optional[tuple[str, bytes]]:
+    """(content type, bytes) of a stored photo, or None if it's gone."""
+    f = db.get(StoredFile, key)
+    if f:
+        return f.content_type, f.data
+    import os
+    root = os.path.realpath(settings.upload_dir)
+    path = os.path.realpath(os.path.join(root, key))
+    types = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
+    ext = os.path.splitext(path)[1].lower()
+    if path.startswith(root + os.sep) and os.path.isfile(path) and ext in types:
+        with open(path, "rb") as fh:
+            return types[ext], fh.read()
+    return None
+
+
 def remove(db: Session, keys: Iterable[Optional[str]]) -> None:
     """Delete stored photos by key. The caller commits."""
     keys = [k for k in keys if k]

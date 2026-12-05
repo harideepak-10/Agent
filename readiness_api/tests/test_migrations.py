@@ -2,6 +2,7 @@
 import os
 import tempfile
 
+from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
@@ -31,8 +32,10 @@ def test_migrations_match_the_models():
 
 def test_database_from_before_alembic_is_upgraded_and_keeps_its_data():
     engine = _engine("old.db")
-    Base.metadata.create_all(engine)
-    with engine.begin() as conn:      # look like an early version: some columns and a table missing
+    with engine.begin() as conn:      # the starting schema, without Alembic's own table: how the first versions looked
+        command.upgrade(migrations._config(conn), migrations.BASELINE)
+        conn.execute(text("DROP TABLE alembic_version"))
+    with engine.begin() as conn:      # and even earlier: some columns and a table missing
         conn.execute(text("ALTER TABLE properties DROP COLUMN photo_path"))
         conn.execute(text("ALTER TABLE purchase_lines DROP COLUMN buy_store"))
         conn.execute(text("DROP TABLE stored_files"))
@@ -49,3 +52,4 @@ def test_database_from_before_alembic_is_upgraded_and_keeps_its_data():
         assert "stored_files" in insp.get_table_names()
         assert conn.execute(text("SELECT name FROM properties WHERE code = 'OLD-1'")).scalar() == "Old villa"
         assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == _head(conn)
+        assert "notifications" in insp.get_table_names()       # the later migrations ran too

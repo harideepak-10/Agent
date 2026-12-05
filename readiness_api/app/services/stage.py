@@ -6,6 +6,7 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import notify
 from ..models import Finding, FindingStatus, Inspection, PRStatus, Property, PropertyStage, PurchaseRequest
 
 PURCHASING = {PRStatus.pending_approval, PRStatus.approved, PRStatus.sent, PRStatus.quote_review}
@@ -30,5 +31,8 @@ def recompute(db: Session, prop: Property) -> PropertyStage:
         stage = PropertyStage.awaiting_install
     else:
         stage = PropertyStage.ready
+    if stage == PropertyStage.ready and prop.stage not in (None, PropertyStage.ready) and has_inspection:
+        notify.add(db, "ready", f"{prop.name} is guest-ready", "Everything on the list is in place.",
+                   f"/properties/{prop.id}", prop.id, audience="all")
     prop.stage = stage
     return stage

@@ -15,7 +15,7 @@ from ..db import get_db
 from ..deps import get_property, anyone, staff
 from ..models import CatalogItem, Finding, FindingStatus, Inspection, InspectionPhoto, Property, PropertyStage, PurchaseRequest
 from ..schemas import ChecklistLine, PropertyCreate, PropertyOut, PropertyUpdate, ReadinessOut
-from ..services import stage
+from ..services import reminders, stage
 
 router = APIRouter(prefix="/properties", tags=["Properties"], dependencies=[Depends(anyone)])
 
@@ -34,7 +34,15 @@ def _with_covers(db: Session, props: list[Property]) -> list[PropertyOut]:
     for p in props:
         if p.photo_path:
             covers[p.id] = media.url(p.photo_path)
-    return [PropertyOut.model_validate(p).model_copy(update={"cover_url": covers.get(p.id), "has_photo": bool(p.photo_path)}) for p in props]
+    last = reminders.last_inspections(db, ids) if ids else {}
+    out = []
+    for p in props:
+        at = reminders.as_utc(last[p.id][1]) if p.id in last else None
+        out.append(PropertyOut.model_validate(p).model_copy(update={
+            "cover_url": covers.get(p.id), "has_photo": bool(p.photo_path), "last_inspected_at": at,
+            "next_inspection_due": reminders.next_inspection_due(p, at),
+            "reinspect_default_days": settings.reinspect_every_days}))
+    return out
 
 
 @router.post("", response_model=PropertyOut, status_code=201, dependencies=[Depends(staff)])
