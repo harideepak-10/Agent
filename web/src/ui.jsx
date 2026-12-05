@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import Icon from "./icons";
 
 // ---------------------------------------------------------------- formatting
 
@@ -98,7 +99,7 @@ export function Modal({ title, text, children, onClose, onSubmit, ok = "Save", d
   useEffect(() => {
     const d = ref.current;
     d.showModal();
-    d.querySelector("input:not([type=hidden]), select, textarea")?.focus();
+    d.querySelector("input:not([type=hidden]):not([type=file]), select, textarea")?.focus();
     const close = () => onClose();
     d.addEventListener("close", close);
     return () => d.removeEventListener("close", close);
@@ -144,10 +145,25 @@ export function Field({ label, name, type = "text", value, required, placeholder
     input = <select name={name} defaultValue={value ?? ""} required={required}>{options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>;
   } else if (type === "textarea") {
     input = <textarea name={name} rows={rows} defaultValue={value ?? ""} placeholder={placeholder} required={required} />;
+  } else if (type === "password") {
+    input = <PasswordInput name={name} placeholder={placeholder} required={required} minLength={min} autoComplete="new-password" />;
   } else {
     input = <input name={name} type={type} defaultValue={value ?? ""} placeholder={placeholder} required={required} step={step} min={min} />;
   }
   return <label className={`field ${wide ? "wide" : ""}`}>{label}{input}{hint && <span className="muted">{hint}</span>}</label>;
+}
+/** Password box with a button to show or hide what was typed. */
+export function PasswordInput(props) {
+  const [shown, setShown] = useState(false);
+  return (
+    <span className="pw">
+      <input {...props} type={shown ? "text" : "password"} />
+      <button type="button" className="pw-toggle" onClick={() => setShown((s) => !s)}
+        aria-label={shown ? "Hide password" : "Show password"} aria-pressed={shown} title={shown ? "Hide password" : "Show password"}>
+        <Icon name={shown ? "eye-off" : "eye"} size={18} />
+      </button>
+    </span>
+  );
 }
 export const Check = ({ name, label, checked }) => (
   <label className="check"><input type="checkbox" name={name} defaultChecked={checked} />{label}</label>

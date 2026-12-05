@@ -118,6 +118,8 @@ class Property(Base):
     site_contact_name: Mapped[Optional[str]] = mapped_column(String(200))
     site_contact_phone: Mapped[Optional[str]] = mapped_column(String(40))
     notes: Mapped[Optional[str]] = mapped_column(Text)
+    # Cover photo chosen by the team (relative to the upload dir). Falls back to the newest inspection photo.
+    photo_path: Mapped[Optional[str]] = mapped_column(String(300))
     # Catalog items this property doesn't need (e.g. no lockbox because it has a smart lock).
     excluded_items: Mapped[list] = mapped_column(JSON, default=list)
     stage: Mapped[PropertyStage] = mapped_column(Enum(PropertyStage), default=PropertyStage.awaiting_inspection)

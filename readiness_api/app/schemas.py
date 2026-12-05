@@ -57,7 +57,8 @@ class PropertyOut(PropertyBase, ORM):
     excluded_items: list[int] = Field(default_factory=list, description="Catalog items not needed at this property")
     stage: PropertyStage
     address: str
-    cover_url: Optional[str] = Field(None, description="Newest inspection photo, for cards and banners")
+    cover_url: Optional[str] = Field(None, description="Uploaded property photo, else the newest inspection photo")
+    has_photo: bool = Field(False, description="True when the cover is a photo uploaded for the property")
     created_at: datetime
     updated_at: datetime
 
