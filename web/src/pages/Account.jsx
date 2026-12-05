@@ -27,6 +27,7 @@ export default function Account() {
           <span className={`role ${user.role}`}>{user.role}</span>
           <div className="profile-links">
             {can("admin") && <Link className="btn ghost block" to="/users"><Icon name="users" size={16} />Manage the team</Link>}
+            {can("admin") && <Link className="btn ghost block" to="/connections"><Icon name="plug" size={16} />Connections</Link>}
             <button className="btn ghost block" onClick={logout}><Icon name="logout" size={16} />Sign out</button>
           </div>
         </section>

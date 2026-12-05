@@ -7,6 +7,7 @@ import Icon from "./icons";
 import { initials } from "./ui";
 import Account from "./pages/Account";
 import Catalog from "./pages/Catalog";
+import Connections from "./pages/Connections";
 import Dashboard from "./pages/Dashboard";
 import Inspect from "./pages/Inspect";
 import Login from "./pages/Login";
@@ -39,7 +40,7 @@ function Shell({ children }) {
     ["", [["/", "home", "Home", true], ["/properties", "building", "Properties"],
       ...(can(...STAFF) ? [["/purchases", "cart", "Purchases", false, pending]] : [])]],
     ...(can(...STAFF) ? [["Setup", [["/vendors", "store", "Vendors"], ["/catalog", "book", "Catalog"],
-      ...(can("admin") ? [["/users", "users", "Team"]] : [])]]] : []),
+      ...(can("admin") ? [["/users", "users", "Team"], ["/connections", "plug", "Connections"]] : [])]]] : []),
   ];
   const flat = groups.flatMap(([, items]) => items);
   const link = ([to, icon, label, end, badge]) => (
@@ -98,6 +99,7 @@ export default function App() {
         <Route path="/vendors" element={<Guard roles={STAFF}><Vendors /></Guard>} />
         <Route path="/catalog" element={<Guard roles={STAFF}><Catalog /></Guard>} />
         <Route path="/users" element={<Guard roles={["admin"]}><Users /></Guard>} />
+        <Route path="/connections" element={<Guard roles={["admin"]}><Connections /></Guard>} />
         <Route path="/account" element={<Account />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

@@ -21,7 +21,7 @@ from .config import settings
 from .db import Base, SessionLocal, engine, get_db
 from .llm import get_llm
 from .models import StoredFile
-from .routers import accounts, catalog, findings, inspections, properties, purchasing, vendor_portal, vendors
+from .routers import accounts, catalog, findings, inspections, properties, purchasing, system, vendor_portal, vendors
 
 logging.basicConfig(level=logging.INFO)
 
@@ -69,7 +69,7 @@ app = FastAPI(
 app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins, allow_methods=["*"], allow_headers=["*"])
 
 for r in (accounts.router, properties.router, catalog.router, inspections.router, findings.router, vendors.router,
-          purchasing.router, purchasing.webhooks, vendor_portal.router):
+          purchasing.router, purchasing.webhooks, vendor_portal.router, system.router):
     app.include_router(r)
 
 @app.get("/media/{key:path}", include_in_schema=False)
