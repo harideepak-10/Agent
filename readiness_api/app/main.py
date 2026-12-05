@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from . import migrations
 from .catalog import seed_catalog
 from .config import settings
-from .db import Base, SessionLocal, engine, get_db
+from .db import SessionLocal, engine, get_db
 from .llm import get_llm
 from .models import StoredFile
 from .routers import accounts, catalog, findings, inspections, properties, purchasing, system, vendor_portal, vendors
@@ -28,16 +28,31 @@ logging.basicConfig(level=logging.INFO)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    Base.metadata.create_all(engine)
-    migrations.run(engine)
+    migrations.run(engine)          # creates or updates the tables (alembic/versions)
     with SessionLocal() as db:
         seed_catalog(db)
         accounts.ensure_admin(db)
     os.makedirs(settings.upload_dir, exist_ok=True)
-    task = asyncio.create_task(_tracking_loop()) if settings.aftership_api_key else None
+    tasks = [asyncio.create_task(_tracking_loop())] if settings.aftership_api_key else []
+    if settings.keep_awake_minutes > 0:
+        tasks.append(asyncio.create_task(_keep_awake_loop()))
     yield
-    if task:
+    for task in tasks:
         task.cancel()
+
+
+async def _keep_awake_loop():
+    """Call our own public address now and then so free hosting doesn't put the API to sleep.
+    It has to go through the public URL: the host only counts requests that come in from outside."""
+    import httpx
+    url = f"{settings.public_base_url}/health"
+    while True:
+        await asyncio.sleep(max(settings.keep_awake_minutes, 1) * 60)
+        try:
+            async with httpx.AsyncClient(timeout=30) as c:
+                await c.get(url)
+        except Exception as e:   # a missed ping only means we might nap; never crash the app
+            logging.getLogger(__name__).info("keep-awake ping failed: %s", e)
 
 
 async def _tracking_loop():
