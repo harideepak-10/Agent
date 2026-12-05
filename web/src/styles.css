@@ -546,3 +546,14 @@ details.cat[open] > summary .icon { transform: rotate(180deg); }
 .photo-pick-drop b { font-weight: 500; color: var(--ink); font-size: .92rem; }
 .photo-pick-drop small { font-weight: 400; color: var(--muted); font-size: .78rem; }
 .photo-pick-actions { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 6px; }
+
+/* ---------------------------------------------------------------- property history */
+.history { margin-bottom: 26px; }
+.history-title { display: flex; align-items: baseline; gap: 10px; margin: 0 0 12px; }
+.history-title small { font: 400 .8rem var(--body); color: var(--faint); }
+.history details.cat > summary h3 { font-size: 1.2rem; }
+.h-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.h-main small { font-size: .76rem; color: var(--muted); }
+.history .cat-items .pr, .history .cat-items .panel { box-shadow: none; margin-bottom: 0; }
+.h-body { padding: 4px 20px 18px; display: block; }
+.link-btn { border: 0; background: none; padding: 0; font: inherit; color: var(--gold-d); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
