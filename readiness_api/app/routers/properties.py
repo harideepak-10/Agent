@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-import uuid
 from collections import Counter
 from typing import Optional
 
@@ -11,13 +9,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..catalog import required_qty
+from .. import media
 from ..config import settings
 from ..db import get_db
 from ..deps import get_property, anyone, staff
 from ..models import CatalogItem, Finding, FindingStatus, Inspection, InspectionPhoto, Property, PropertyStage, PurchaseRequest
 from ..schemas import ChecklistLine, PropertyCreate, PropertyOut, PropertyUpdate, ReadinessOut
 from ..services import stage
-from .inspections import ALLOWED_PHOTO
 
 router = APIRouter(prefix="/properties", tags=["Properties"], dependencies=[Depends(anyone)])
 
@@ -32,10 +30,10 @@ def _with_covers(db: Session, props: list[Property]) -> list[PropertyOut]:
                           .where(Inspection.property_id.in_(ids))
                           .order_by(Inspection.inspected_at.desc(), InspectionPhoto.id.desc()))
         for pid, path in rows:
-            covers.setdefault(pid, f"{settings.public_base_url}/media/{path}")
+            covers.setdefault(pid, media.url(path))
     for p in props:
         if p.photo_path:
-            covers[p.id] = f"{settings.public_base_url}/media/{p.photo_path}"
+            covers[p.id] = media.url(p.photo_path)
     return [PropertyOut.model_validate(p).model_copy(update={"cover_url": covers.get(p.id), "has_photo": bool(p.photo_path)}) for p in props]
 
 
@@ -80,37 +78,19 @@ def update_property(body: PropertyUpdate, prop: Property = Depends(get_property)
 
 @router.delete("/{property_id}", status_code=204, dependencies=[Depends(staff)])
 def delete_property(prop: Property = Depends(get_property), db: Session = Depends(get_db)):
-    old = prop.photo_path
+    keys = [prop.photo_path] + [ph.path for i in prop.inspections for ph in i.photos]
     db.delete(prop)
+    media.remove(db, keys)
     db.commit()
-    _remove_file(old)
-
-
-def _remove_file(rel: Optional[str]) -> None:
-    if rel:
-        try:
-            os.remove(os.path.join(settings.upload_dir, rel))
-        except OSError:
-            pass
 
 
 @router.post("/{property_id}/photo", response_model=PropertyOut, dependencies=[Depends(staff)],
              summary="Set the property's cover photo (replaces any earlier one)")
 async def upload_property_photo(file: UploadFile = File(...), prop: Property = Depends(get_property), db: Session = Depends(get_db)):
-    ext = ALLOWED_PHOTO.get(file.content_type or "")
-    if not ext:
-        raise HTTPException(415, "Photos must be JPEG, PNG, WEBP or HEIC")
-    data = await file.read()
-    if len(data) > settings.max_photo_mb * 1024 * 1024:
-        raise HTTPException(413, f"Photo is larger than {settings.max_photo_mb} MB")
-    rel = f"properties/{prop.id}/{uuid.uuid4().hex}{ext}"
-    path = os.path.join(settings.upload_dir, rel)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "wb") as fh:
-        fh.write(data)
-    old, prop.photo_path = prop.photo_path, rel
+    key = await media.save_upload(db, file, f"properties/{prop.id}")
+    old, prop.photo_path = prop.photo_path, key
+    media.remove(db, [old])
     db.commit()
-    _remove_file(old)
     return _with_covers(db, [prop])[0]
 
 
@@ -118,8 +98,8 @@ async def upload_property_photo(file: UploadFile = File(...), prop: Property = D
                summary="Remove the cover photo (the newest inspection photo is used again)")
 def delete_property_photo(prop: Property = Depends(get_property), db: Session = Depends(get_db)):
     old, prop.photo_path = prop.photo_path, None
+    media.remove(db, [old])
     db.commit()
-    _remove_file(old)
     return _with_covers(db, [prop])[0]
 
 

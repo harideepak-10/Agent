@@ -6,7 +6,7 @@ import secrets
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import JSON, Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Enum, Float, ForeignKey, Integer, LargeBinary, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -186,6 +186,16 @@ class InspectionItem(Base):
 
     inspection: Mapped[Inspection] = relationship(back_populates="items")
     catalog_item: Mapped[Optional[CatalogItem]] = relationship()
+
+
+class StoredFile(Base):
+    """An uploaded photo, kept in the database so it survives deploys. Served at /media/{key}."""
+    __tablename__ = "stored_files"
+    key: Mapped[str] = mapped_column(String(500), primary_key=True)
+    content_type: Mapped[str] = mapped_column(String(60))
+    size: Mapped[int] = mapped_column(Integer)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class InspectionPhoto(Base):

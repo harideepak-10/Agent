@@ -10,15 +10,17 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, Response
+from sqlalchemy.orm import Session
 
 from . import migrations
 from .catalog import seed_catalog
 from .config import settings
-from .db import Base, SessionLocal, engine
+from .db import Base, SessionLocal, engine, get_db
 from .llm import get_llm
+from .models import StoredFile
 from .routers import accounts, catalog, findings, inspections, properties, purchasing, vendor_portal, vendors
 
 logging.basicConfig(level=logging.INFO)
@@ -70,8 +72,18 @@ for r in (accounts.router, properties.router, catalog.router, inspections.router
           purchasing.router, purchasing.webhooks, vendor_portal.router):
     app.include_router(r)
 
-os.makedirs(settings.upload_dir, exist_ok=True)
-app.mount("/media", StaticFiles(directory=settings.upload_dir), name="media")
+@app.get("/media/{key:path}", include_in_schema=False)
+def media_file(key: str, db: Session = Depends(get_db)):
+    """Uploaded photos. Stored in the database; older ones may still be on disk in UPLOAD_DIR."""
+    f = db.get(StoredFile, key)
+    headers = {"Cache-Control": "public, max-age=31536000, immutable"}   # keys are unique, so never change
+    if f:
+        return Response(f.data, media_type=f.content_type, headers=headers)
+    root = os.path.realpath(settings.upload_dir)
+    path = os.path.realpath(os.path.join(root, key))
+    if path.startswith(root + os.sep) and os.path.isfile(path):
+        return FileResponse(path, headers=headers)
+    raise HTTPException(404, "Photo not found")
 
 
 @app.get("/health", tags=["System"])

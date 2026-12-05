@@ -237,6 +237,37 @@ def test_uploaded_property_photo_beats_inspection_photo(client):
     assert cleared["has_photo"] is False and cleared["cover_url"] == from_insp
 
 
+def test_photos_are_kept_in_the_database_and_shrunk(client):
+    import io
+    import os
+    from PIL import Image
+    from app.config import settings
+    from app.db import SessionLocal
+    from app.models import StoredFile
+
+    big = io.BytesIO()
+    Image.new("RGB", (4000, 3000), (200, 170, 120)).save(big, "PNG")
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    cover = client.post(f"/properties/{pid}/photo", files={"file": ("big.png", big.getvalue(), "image/png")}).json()["cover_url"]
+    assert cover.endswith(".jpg")
+    key = cover.split("/media/", 1)[1]
+    res = client.get(f"/media/{key}")
+    assert res.status_code == 200 and res.headers["content-type"] == "image/jpeg"
+    assert "immutable" in res.headers["cache-control"]
+    assert Image.open(io.BytesIO(res.content)).size == (1600, 1200)
+    assert not os.path.exists(os.path.join(settings.upload_dir, key))   # nothing on disk to lose on deploy
+
+    insp = client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A"}).json()
+    client.post(f"/inspections/{insp['id']}/photos", files={"file": ("a.png", big.getvalue(), "image/png")})
+    with SessionLocal() as db:
+        assert db.query(StoredFile).count() == 2
+    assert client.delete(f"/properties/{pid}").status_code == 204
+    with SessionLocal() as db:
+        assert db.query(StoredFile).count() == 0                        # deleting the property removes its photos
+    assert client.get(f"/media/{key}").status_code == 404
+    assert client.get("/media/../app/main.py").status_code == 404
+
+
 def test_prices_must_be_above_zero(client, sent):
     pid = client.post("/properties", json=VILLA).json()["id"]
     client.post("/vendors", json={"name": "Shop", "email": "s@example.com", "categories": ["*"]})

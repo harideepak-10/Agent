@@ -61,7 +61,7 @@ services:
       - key: STORE_WEBHOOK_SECRET
         generateValue: true
       - key: UPLOAD_DIR
-        value: /tmp/uploads           # not permanent on Render free; add a disk or S3 for real photos
+        value: /tmp/uploads           # only for photos from older versions; new photos are kept in the database
       - key: PRICING_MODE
         value: best_price             # or first_accept
       - key: VENDOR_REPLY_HOURS
