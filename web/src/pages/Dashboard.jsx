@@ -34,6 +34,8 @@ export default function Dashboard() {
     if (pr.status === "pending_approval") t = { icon: "check", tag: "Approval", title: "Approve the buying plan", amount: money(pr.estimate_total, pr.currency) };
     else if (pr.status === "quote_review") t = { icon: "store", tag: "Vendor replied", title: `Confirm ${pr.vendor_name}'s order`, amount: money(pr.quoted_total ?? pr.estimate_total, pr.currency) };
     else if (pr.status === "approved" && pr.buy_online) t = { icon: "cart", tag: "Buy online", title: "Order the online items", amount: money(pr.estimate_total, pr.currency) };
+    // Approved but the email/WhatsApp didn't go out: same as the Purchases page's "Needs action".
+    else if (pr.status === "approved") t = { icon: "store", tag: "Not sent", title: `Send the order to ${pr.vendor_name}`, amount: money(pr.estimate_total, pr.currency) };
     if (t) { seen.add(key); tasks.push({ ...t, p, to: "/purchases", when: pr.created_at }); }
   }
   for (const p of props) {

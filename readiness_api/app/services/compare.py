@@ -20,11 +20,14 @@ from .procurement import CLOSED, ProcurementError, group_members, line_key
 log = logging.getLogger(__name__)
 
 ONLINE_SYSTEM = """You check current online prices in India for a short-term-rental company.
-For each item, search the allowed shopping sites and find the cheapest suitable new product
+Check EVERY site you're given, one by one: run a separate search on each site for each item
+(for example "steam iron site:flipkart.com", then the same on amazon.in). Don't stop after the
+first site, even when its price looks good. On each site find the cheapest suitable new product
 (a reasonable everyday version, not luxury, not a bulk pack unless the quantity needs it).
-Return JSON: {"items": [{"name": "<item name exactly as given>", "store": "Amazon|Flipkart|…",
+Return JSON with one entry per item PER SITE where you found it:
+{"items": [{"name": "<item name exactly as given>", "store": "<Amazon|Flipkart|…>",
 "title": "<product title>", "price": <price for ONE unit in INR, number>, "url": "<product page URL>"}]}
-Only include prices you actually saw on the page. If you can't find an item, leave it out."""
+Only include prices you actually saw. If an item isn't on a site, leave that entry out."""
 
 RECHECK_AFTER = timedelta(hours=24)
 ACTIVE = (PRStatus.sent, PRStatus.approved)
@@ -41,6 +44,24 @@ def _best_online(db: Session, group_id: str) -> dict[str, OnlinePrice]:
         if cur is None or op.price < cur.price:
             best[op.item_name.lower()] = op
     return best
+
+
+def _store_name(store: str, url: str) -> str:
+    """Name the store from its URL when possible, so "amazon" / "Amazon.in" count as one store."""
+    host = url.lower()
+    for key, label in (("flipkart.", "Flipkart"), ("amazon.", "Amazon")):
+        if key in host or key.rstrip(".") in store.lower():
+            return label
+    return (store or "Online")[:60]
+
+
+def _all_online(db: Session, group_id: str) -> dict[str, list[dict]]:
+    """Every store's price per item, cheapest first."""
+    out: dict[str, list[dict]] = {}
+    for op in db.scalars(select(OnlinePrice).where(OnlinePrice.group_id == group_id).order_by(OnlinePrice.price)):
+        out.setdefault(op.item_name.lower(), []).append(
+            {"store": op.store, "title": op.title, "price": op.price, "url": op.url})
+    return out
 
 
 def _checked_at(db: Session, group_id: str):
@@ -66,7 +87,7 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
     user = (f"Sites: {', '.join(settings.online_price_sites)}\nCurrency: INR\nItems:\n"
             + json.dumps(items, ensure_ascii=False))
     try:
-        result = llm.search_json(ONLINE_SYSTEM, user, settings.online_price_sites, max_uses=min(4 + 2 * len(items), 20))
+        result = llm.search_json(ONLINE_SYSTEM, user, settings.online_price_sites, max_uses=min(2 + 2 * len(items) * len(settings.online_price_sites), 40))
     except Exception as exc:
         log.warning("online price check failed: %s", exc)
         raise ProcurementError(f"Online price check failed: {exc}") from exc
@@ -74,6 +95,7 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
     names = {i["name"].lower(): i["name"] for i in items}
     db.execute(delete(OnlinePrice).where(OnlinePrice.group_id == group_id))
     now = datetime.now(timezone.utc)
+    kept: dict[tuple[str, str], OnlinePrice] = {}
     for x in (result.get("items") or []):
         name = names.get(str(x.get("name", "")).strip().lower())
         try:
@@ -82,9 +104,16 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
             continue
         if not name or price <= 0:
             continue
-        db.add(OnlinePrice(group_id=group_id, item_name=name, store=str(x.get("store") or "Online")[:60],
-                           title=(str(x.get("title") or "")[:400] or None), price=price,
-                           url=(str(x.get("url") or "")[:1000] or None), checked_at=now))
+        store = _store_name(str(x.get("store") or ""), str(x.get("url") or ""))
+        prev = kept.get((name, store))
+        if prev is not None and prev.price <= price:
+            continue
+        if prev is not None:
+            db.expunge(prev)
+        kept[(name, store)] = op = OnlinePrice(group_id=group_id, item_name=name, store=store,
+                                               title=(str(x.get("title") or "")[:400] or None), price=price,
+                                               url=(str(x.get("url") or "")[:1000] or None), checked_at=now)
+        db.add(op)
     db.flush()
     return plan(db, pr)
 
@@ -165,6 +194,7 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
     members = group_members(db, pr)
     group_id = _gid(pr)
     best = _best_online(db, group_id)
+    every = _all_online(db, group_id)
     rows: dict[str, dict] = {}
     for m in members:
         for l in m.lines:
@@ -187,6 +217,7 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
     for r in rows.values():
         op = best.get(r["name"].lower())
         r["online"] = ({"store": op.store, "title": op.title, "price": op.price, "url": op.url} if op else None)
+        r["online_all"] = every.get(r["name"].lower(), [])
         r["cheaper_online"] = bool(op and op.price <= r["estimate"])
         if r["state"] == "draft" and any(m.status not in (PRStatus.pending_approval,) for m in members):
             r["state"] = "not_sourced"
@@ -214,6 +245,7 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
             o = dict(o)
             if o["online"]:
                 o["online"] = {k: v for k, v in o["online"].items() if k != "op"}
+            o["online_all"] = every.get(o["name"].lower(), [])
             o["vendors"] = {str(k): v for k, v in o["vendors"].items()}
             decide_rows.append(o)
     if reply_by is not None and reply_by.tzinfo is None:

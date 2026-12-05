@@ -67,10 +67,15 @@ class AnthropicClient:
                 "user_location": {"type": "approximate", "country": "IN"}}
         if domains:
             tool["allowed_domains"] = domains
-        resp = self._client.messages.create(
-            model=self._model, max_tokens=4000, system=system + "\nFinish with the JSON only.",
-            messages=[{"role": "user", "content": user}], tools=[tool],
-        )
+        messages = [{"role": "user", "content": user}]
+        for _ in range(4):        # a long search can pause part-way; send it back to carry on
+            resp = self._client.messages.create(
+                model=self._model, max_tokens=6000, system=system + "\nFinish with the JSON only.",
+                messages=messages, tools=[tool],
+            )
+            if getattr(resp, "stop_reason", None) != "pause_turn":
+                break
+            messages = [messages[0], {"role": "assistant", "content": resp.content}]
         texts = [b.text for b in resp.content if getattr(b, "type", "") == "text"]
         for t in reversed(texts):                      # the JSON is usually the last text block
             try:

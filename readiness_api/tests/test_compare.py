@@ -246,3 +246,25 @@ def test_best_price_default_choice_and_nothing_cheap(client, sent):
     assert findings(client, pid) == {"Electric kettle": "ordered", "Iron and board": "open"}
     goa = client.get(f"/purchase-requests/{goa['id']}").json()
     assert goa["status"] == "confirmed" and goa["quoted_total"] == 1300
+
+
+class BothStores(FakeClaude):
+    """The same kettle on Amazon and Flipkart (twice on Flipkart: the cheaper listing is kept)."""
+
+    def search_json(self, system, user, domains, max_uses=10):
+        assert "flipkart.com" in domains and "EVERY site" in system
+        return {"items": [
+            {"name": "Electric kettle", "store": "Amazon.in", "price": 899, "url": "https://www.amazon.in/dp/X"},
+            {"name": "Electric kettle", "store": "flipkart", "price": 949, "url": "https://www.flipkart.com/p/A"},
+            {"name": "Electric kettle", "store": "Flipkart", "price": 875, "url": "https://www.flipkart.com/p/B"}]}
+
+
+def test_online_prices_from_every_store(client, sent, monkeypatch, first_accept):
+    import app.services.compare as cm
+    monkeypatch.setattr(cm, "get_llm", lambda: BothStores())
+    pid = setup(client)
+    pr = next(iter(by_vendor(client, pid).values()))
+    plan = client.post(f"/purchase-requests/{pr['id']}/online-prices").json()
+    kettle = next(r for r in plan["rows"] if r["name"] == "Electric kettle")
+    assert [(x["store"], x["price"]) for x in kettle["online_all"]] == [("Flipkart", 875), ("Amazon", 899)]
+    assert kettle["online"]["store"] == "Flipkart" and kettle["cheaper_online"]
