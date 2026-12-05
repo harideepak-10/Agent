@@ -7,9 +7,11 @@ from typing import Optional
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
 from ..channels import ChannelError, send_email, send_whatsapp
 from ..config import settings
+from ..db import get_db
 from ..deps import admin_only
 from ..llm import AnthropicClient, get_llm
 from ..models import User
@@ -82,6 +84,14 @@ def _plain(err: str) -> str:
     """Provider errors often carry a JSON body; keep just its message so the admin can read it."""
     m = re.search(r'"message"\s*:\s*"([^"]+)"', err)
     return f"{err.split(':', 1)[0]}: {m.group(1)}" if m else err[:300]
+
+
+@router.post("/reminders/run", summary="Run the reminder check now instead of waiting for the next one")
+def run_reminders(_: User = Depends(admin_only), db: Session = Depends(get_db)):
+    from ..services import reminders
+    done = reminders.run(db)
+    db.commit()
+    return done
 
 
 class TestIn(BaseModel):

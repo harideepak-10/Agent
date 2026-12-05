@@ -5,7 +5,7 @@ Inspection analysis: works out what the property needs.
    (from beds / guests / bedrooms …) minus usable qty the inspector found
    minus anything already on order = shortfall.
 2. Items the inspector added that aren't in the catalog and are damaged / missing.
-3. AI (optional): reads the inspector's notes for anything else that needs buying
+3. AI (optional): reads the inspector's notes, and looks at the photos (Anthropic), for anything else that needs buying
    or replacing, and writes a short summary.
 """
 from __future__ import annotations
@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..catalog import applies_to, required_qty
+from ..config import settings
 from ..llm import LLMClient
 from ..models import (
     CatalogItem, Condition, Finding, FindingReason, FindingStatus, Inspection, PRStatus, PurchaseLine,
@@ -38,6 +39,30 @@ Return JSON:
 {"summary": "<2-3 sentences for the operations team>",
  "extra_findings": [{"name": "...", "category": "Safety|Access|Linen|Bathroom|Kitchen|Laundry|Bedroom|Furniture|Electrical|Cleaning|General",
                      "qty": <number>, "detail": "<why, quoting the note>", "estimated_unit_price": <number in INR or 0>}]}"""
+
+
+AI_PHOTOS = """
+You also get the inspector's photos. Look for things that clearly need replacing or buying: stains, tears,
+breakage, rust, mould, worn-out linen, missing fittings. Only report what you can actually see; if unsure, leave it
+out. For each one, say which photo in "detail" (e.g. "Photo 2: large stain on the sofa cushion").
+Mention anything important you saw in the summary."""
+
+PHOTO_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+MAX_PHOTO_BYTES = 4_500_000      # the AI's limit is 5 MB a photo
+
+
+def _photos(db: Session, inspection: Inspection) -> list[tuple[str, bytes, str]]:
+    """Up to AI_PHOTO_LIMIT photos of this inspection, labelled with their caption or item."""
+    from .. import media
+    names = {it.id: it.name for it in inspection.items}
+    out = []
+    for ph in sorted(inspection.photos, key=lambda p: p.id)[: max(settings.ai_photo_limit, 0)]:
+        got = media.load(db, ph.path)
+        if not got or got[0] not in PHOTO_TYPES or len(got[1]) > MAX_PHOTO_BYTES:
+            continue
+        about = ", ".join(x for x in [names.get(ph.item_id), ph.caption] if x)
+        out.append((got[0], got[1], f"Photo {len(out) + 1}" + (f" ({about})" if about else "") + ":"))
+    return out
 
 
 def _on_order_qty(db: Session, property_id: int, catalog_item_id: int) -> float:
@@ -122,10 +147,11 @@ def analyse(db: Session, inspection: Inspection, llm: Optional[LLMClient]) -> tu
             unit_price_estimate=match.unit_price_estimate if match else 0,
         ))
 
-    # 3. AI on the inspector's notes
+    # 3. AI on the inspector's notes (and photos, when the AI can see them)
     summary, ai_used, ai_error = None, False, None
     has_notes = inspection.general_notes or any(it.notes for it in inspection.items)
-    if llm and has_notes:
+    images = _photos(db, inspection) if llm is not None and getattr(llm, "supports_images", False) else []
+    if llm and (has_notes or images):
         report = {
             "property": {"type": prop.property_type, "bedrooms": prop.bedrooms, "bathrooms": prop.bathrooms,
                          "beds": prop.beds, "max_guests": prop.max_guests},
@@ -137,7 +163,11 @@ def analyse(db: Session, inspection: Inspection, llm: Optional[LLMClient]) -> tu
             "rule_findings": [{"name": f.name, "qty": f.shortfall_qty, "reason": f.reason.value} for f in findings],
         }
         try:
-            result = llm.complete_json(AI_SYSTEM, json.dumps(report, ensure_ascii=False))
+            if images:
+                report["photos"] = f"{len(images)} inspection photo(s) are attached above, each with its label."
+                result = llm.complete_json(AI_SYSTEM + AI_PHOTOS, json.dumps(report, ensure_ascii=False), images=images)
+            else:
+                result = llm.complete_json(AI_SYSTEM, json.dumps(report, ensure_ascii=False))
             summary = (result.get("summary") or "").strip() or None
             known = {f.name.lower() for f in findings}
             for x in (result.get("extra_findings") or [])[:30]:

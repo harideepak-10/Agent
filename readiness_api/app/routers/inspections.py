@@ -15,7 +15,7 @@ from ..models import CatalogItem, Condition, Inspection, InspectionItem, Inspect
 from ..schemas import (
     AnalysisOut, FindingOut, InspectionCreate, InspectionItemIn, InspectionItemOut, InspectionOut, PhotoOut,
 )
-from ..services import procurement, stage
+from ..services import notify, procurement, stage
 from ..services.analysis import analyse
 
 router = APIRouter(tags=["Inspections"], dependencies=[Depends(anyone)])
@@ -62,7 +62,13 @@ def _run_analysis(db: Session, insp: Inspection) -> AnalysisOut:
     created = []
     if settings.auto_create_requests and findings:
         created, _ = procurement.auto_requests(db, insp.property, requested_by="agent")
-    stage.recompute(db, insp.property)
+    prop = insp.property
+    if findings:
+        notify.add(db, "approval" if created else "inspection",
+                   f"Inspection of {prop.name}: {len(findings)} item{'s' if len(findings) != 1 else ''} needed",
+                   (summary or "") + (" The purchase plan is waiting for approval." if created else ""),
+                   f"/properties/{prop.id}?tab={'purchases' if created else 'findings'}", prop.id)
+    stage.recompute(db, prop)
     db.commit()
     return AnalysisOut(inspection_id=insp.id, summary=summary, ai_used=ai_used, ai_error=ai_error,
                        findings=[FindingOut.model_validate(f) for f in findings])

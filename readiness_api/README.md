@@ -117,6 +117,29 @@ name, request number, link).
 
 With `ANTHROPIC_API_KEY` (or Groq) set, the analysis also reads inspector notes and adds items the checklist
 doesn't cover (e.g. "torn curtain") plus a short summary. Without a key the checklist rules still work.
+With Anthropic, it also looks at the inspection photos (up to `AI_PHOTO_LIMIT`, default 8) and adds things it can
+clearly see, such as stains, tears or breakage, naming the photo in the item's note. Groq reads the notes only.
+
+## Notifications and reminders
+
+The bell in the web app shows what the agent did and what needs someone. Purchase events (a vendor replied or
+can't supply, a send failed, an order is on the way or delivered) and finished inspections become notifications;
+things the team did themselves don't. Inspectors only see the ones for everyone (guest-ready, inspection due).
+API: `GET /notifications`, `GET /notifications/unread`, `POST /notifications/seen`.
+
+Every `REMINDER_CHECK_MINUTES` (15) the API also:
+
+| What | When | Setting |
+|---|---|---|
+| Reminds the team about a plan waiting for approval | after 24 hours | `APPROVAL_REMINDER_HOURS` |
+| Sends a vendor who hasn't replied one reminder | halfway to the reply time, or after 24 hours for fixed prices | `VENDOR_REMINDER_HOURS` |
+| Tells the team to pick suppliers | when best-price replies close | `VENDOR_REPLY_HOURS` |
+| Reminds the team to install delivered items | after 2 days | `INSTALL_REMINDER_DAYS` |
+| Says a ready property is due for inspection | 90 days after the last one (per property: *Inspect again every*) | `REINSPECT_EVERY_DAYS` (0 = off) |
+
+Each reminder goes out once. With email set up, approvals, vendor replies, problems, deliveries and inspections
+due are also emailed to admins and managers (`NOTIFY_TEAM_BY_EMAIL=false` to stop; links use `APP_URL`, which
+defaults to the first `ALLOWED_ORIGINS` entry). Admins can run the check at once with `POST /system/reminders/run`.
 
 ## Run locally
 

@@ -180,7 +180,8 @@ export default function PropertyDetail() {
 
           {tab === "overview" && <>
             {last?.ai_summary && <div className="panel summary"><p className="eyebrow"><Icon name="sparkle" size={14} />Inspection summary</p><p className="quote">{last.ai_summary}</p>
-              <p className="muted">{day(last.inspected_at)} · {last.inspector_name}</p></div>}
+              <p className="muted">{day(last.inspected_at)} · {last.inspector_name}
+                {p.next_inspection_due && <> · Next inspection {new Date(p.next_inspection_due) <= new Date() ? <b className="due">due now</b> : `by ${day(p.next_inspection_due)}`}</>}</p></div>}
             <div className="panel">
               <div className="panel-head"><h2>Still needed</h2>{staff && openF.length > 0 && <button className="btn primary sm" onClick={autoRequests}>Create buying plan</button>}</div>
               {outstanding.length ? findingsTable(outstanding, false)

@@ -11,6 +11,7 @@ import Connections from "./pages/Connections";
 import Dashboard from "./pages/Dashboard";
 import Inspect from "./pages/Inspect";
 import Login from "./pages/Login";
+import Notifications from "./pages/Notifications";
 import Properties from "./pages/Properties";
 import PropertyDetail from "./pages/PropertyDetail";
 import Purchases from "./pages/Purchases";
@@ -30,9 +31,25 @@ function usePending() {
   return n;
 }
 
+/** Unread notifications, checked on every page change, every minute, and when the list is read. */
+function useUnread() {
+  const [n, setN] = useState(0);
+  const loc = useLocation();
+  useEffect(() => {
+    const check = () => get("/notifications/unread").then((r) => setN(r.unread)).catch(() => {});
+    check();
+    const t = setInterval(check, 60000);
+    const seen = () => setN(0);
+    window.addEventListener("notifications-seen", seen);
+    return () => { clearInterval(t); window.removeEventListener("notifications-seen", seen); };
+  }, [loc.pathname]);
+  return n;
+}
+
 function Shell({ children }) {
   const { user, logout, can } = useAuth();
   const pending = usePending();
+  const unread = useUnread();
   const loc = useLocation();
   useEffect(() => { window.scrollTo(0, 0); }, [loc.pathname]);
 
@@ -42,7 +59,8 @@ function Shell({ children }) {
     ...(can(...STAFF) ? [["Setup", [["/vendors", "store", "Vendors"], ["/catalog", "book", "Catalog"],
       ...(can("admin") ? [["/users", "users", "Team"], ["/connections", "plug", "Connections"]] : [])]]] : []),
   ];
-  const flat = groups.flatMap(([, items]) => items);
+  const flat = groups.flatMap(([, items]) => items);   // the phone tab bar; the bell sits in the top bar there
+  groups[0][1].push(["/notifications", "bell", "Notifications", false, unread]);
   const link = ([to, icon, label, end, badge]) => (
     <NavLink key={to} to={to} end={end}>
       <Icon name={icon} /><span>{label}</span>{badge ? <b className="badge">{badge}</b> : null}
@@ -69,7 +87,12 @@ function Shell({ children }) {
 
       <header className="mobile-top">
         <NavLink className="brand" to="/"><Logo /><span>{APP_NAME}</span></NavLink>
-        <NavLink to="/account" className="avatar" aria-label="Your account">{initials(user.name)}</NavLink>
+        <span className="mobile-top-r">
+          <NavLink to="/notifications" className="icon-btn bell" aria-label={unread ? `Notifications, ${unread} new` : "Notifications"}>
+            <Icon name="bell" />{unread ? <b className="badge">{unread > 9 ? "9+" : unread}</b> : null}
+          </NavLink>
+          <NavLink to="/account" className="avatar" aria-label="Your account">{initials(user.name)}</NavLink>
+        </span>
       </header>
 
       <main className="view" key={loc.pathname}>{children}</main>
@@ -101,6 +124,7 @@ export default function App() {
         <Route path="/users" element={<Guard roles={["admin"]}><Users /></Guard>} />
         <Route path="/connections" element={<Guard roles={["admin"]}><Connections /></Guard>} />
         <Route path="/account" element={<Account />} />
+        <Route path="/notifications" element={<Notifications />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Shell>

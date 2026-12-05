@@ -44,6 +44,7 @@ from ..models import (
     Channel, Finding, FindingStatus, PRStatus, Property, PurchaseLine, PurchaseRequest, TrackingEvent, Vendor,
 )
 from ..stores import STATUS_MAP, StoreError, get_store
+from . import notify
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +59,7 @@ def _now() -> datetime:
 
 def event(pr: PurchaseRequest, status: str, actor: str, note: Optional[str] = None) -> None:
     pr.events.append(TrackingEvent(status=status, actor=actor, note=note, at=_now()))
+    notify.on_event(pr, status, actor, note)
 
 
 def vendor_link(pr: PurchaseRequest) -> str:
@@ -536,6 +538,27 @@ def mark_bought(pr: PurchaseRequest, by: str, order_id: Optional[str], total: Op
           "Bought online" + (f", order {order_id}" if order_id else "") + f", {pr.quoted_total:g} {pr.currency}"
           + (f". {note}" if note else ""))
     return pr
+
+
+def remind_vendor(pr: PurchaseRequest) -> bool:
+    """Send the vendor the same request again, marked as a reminder. True if it went out."""
+    subject, body = _message(pr)
+    sent = []
+    if pr.channel in (Channel.email, Channel.email_and_whatsapp) and pr.vendor.email:
+        try:
+            send_email(pr.vendor.email, f"Reminder: {subject}", "A reminder, in case you missed it.\n\n" + body)
+            sent.append("email")
+        except ChannelError:
+            pass
+    if pr.channel in (Channel.whatsapp, Channel.email_and_whatsapp) and pr.vendor.whatsapp:
+        try:
+            send_whatsapp(pr.vendor.whatsapp, "Reminder: " + body,
+                          [pr.vendor.contact_name or pr.vendor.name, pr.number, vendor_link(pr)])
+            sent.append("whatsapp")
+        except ChannelError:
+            pass
+    event(pr, "reminder", "agent", f"Reminder sent by {' and '.join(sent)}" if sent else "Reminder could not be sent")
+    return bool(sent)
 
 
 def resend(pr: PurchaseRequest, actor: str) -> PurchaseRequest:

@@ -23,6 +23,8 @@ class Settings:
     public_base_url: str = os.getenv("PUBLIC_BASE_URL", "http://localhost:8010").rstrip("/")
     api_keys: list[str] = field(default_factory=lambda: _list("API_KEYS"))   # empty = auth off (dev only)
     allowed_origins: list[str] = field(default_factory=lambda: _list("ALLOWED_ORIGINS") or ["*"])
+    # The team web app's address, for links in team emails. Defaults to the first ALLOWED_ORIGINS entry.
+    app_url: str = (os.getenv("APP_URL") or next((o for o in _list("ALLOWED_ORIGINS") if o != "*"), "")).rstrip("/")
     upload_dir: str = os.getenv("UPLOAD_DIR", "./uploads")
     currency: str = os.getenv("CURRENCY", "INR")
     company_name: str = os.getenv("COMPANY_NAME", "Our team")
@@ -59,6 +61,16 @@ class Settings:
     # Free hosting (Render free plan) puts the API to sleep after 15 idle minutes. When this is above 0 the API
     # calls its own public /health this often so it stays awake. 0 = off (the default; local runs don't need it).
     keep_awake_minutes: int = int(os.getenv("KEEP_AWAKE_MINUTES", "0"))
+    # Reminders and notifications (checked every REMINDER_CHECK_MINUTES while the API runs).
+    reminder_check_minutes: int = int(os.getenv("REMINDER_CHECK_MINUTES", "15"))
+    approval_reminder_hours: float = float(os.getenv("APPROVAL_REMINDER_HOURS", "24"))   # plan waiting for approval
+    vendor_reminder_hours: float = float(os.getenv("VENDOR_REMINDER_HOURS", "24"))       # vendor hasn't replied (fixed price)
+    install_reminder_days: float = float(os.getenv("INSTALL_REMINDER_DAYS", "2"))        # delivered, not installed
+    reinspect_every_days: int = int(os.getenv("REINSPECT_EVERY_DAYS", "90"))             # 0 = no re-inspections
+    # Email important notifications to admins and managers (only when SMTP is set up).
+    notify_team_by_email: bool = os.getenv("NOTIFY_TEAM_BY_EMAIL", "true").lower() == "true"
+    # Inspection photos the AI looks at (Anthropic only). 0 = notes only.
+    ai_photo_limit: int = int(os.getenv("AI_PHOTO_LIMIT", "8"))
     online_price_sites: list[str] = field(default_factory=lambda: _list("ONLINE_PRICE_SITES") or ["amazon.in", "flipkart.com"])
     anthropic_web_search_tool: str = os.getenv("ANTHROPIC_WEB_SEARCH_TOOL", "web_search_20250305")
     # After an inspection is analysed, draft purchase requests automatically (still need approval).
