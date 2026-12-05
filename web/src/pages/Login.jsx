@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { APP_NAME, Logo } from "../brand";
 import { useAuth } from "../auth";
+import { PasswordInput } from "../ui";
 
 export default function Login() {
   const { login } = useAuth();
@@ -34,7 +35,7 @@ export default function Login() {
           <p className="eyebrow">Welcome back</p>
           <h2>Sign in</h2>
           <label className="field">Email<input name="email" type="email" autoComplete="email" required autoFocus /></label>
-          <label className="field">Password<input name="password" type="password" autoComplete="current-password" required /></label>
+          <label className="field">Password<PasswordInput name="password" autoComplete="current-password" required /></label>
           {error && <p className="form-error">{error}</p>}
           <button className="btn primary block" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
           <p className="muted">No account? Ask your admin to add you.</p>

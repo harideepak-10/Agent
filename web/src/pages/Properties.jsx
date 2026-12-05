@@ -3,8 +3,8 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { get, post } from "../api";
 import { STAFF, useAuth } from "../auth";
 import Icon from "../icons";
-import { ago, Cover, formToObject, Loading, Modal, STAGES, StageBar, StageChip, useLoad, useModal, useToast } from "../ui";
-import PropertyFields, { PROPERTY_NUMBERS } from "./PropertyFields";
+import { ago, Cover, Loading, Modal, STAGES, StageBar, StageChip, useLoad, useModal, useToast } from "../ui";
+import PropertyFields, { propertyBody, savePropertyPhoto } from "./PropertyFields";
 
 const VIEW_KEY = "pr_props_view";
 
@@ -24,8 +24,9 @@ export default function Properties() {
 
   const add = () => open((close) => (
     <Modal title="Add a property" ok="Add property" wide onClose={close} onSubmit={async (fd) => {
-      const p = await post("/properties", formToObject(fd, PROPERTY_NUMBERS));
-      toast("Property added");
+      const p = await post("/properties", propertyBody(fd));
+      try { await savePropertyPhoto(p.id, fd); toast("Property added"); }
+      catch (e) { toast(`Property added, but the photo wasn't saved: ${e.message}`, "error"); }
       nav(`/properties/${p.id}`);
     }}><PropertyFields /></Modal>
   ));

@@ -220,6 +220,23 @@ def test_cover_is_newest_inspection_photo(client):
     assert client.get(f"/properties/{pid}/readiness").json()["property"]["cover_url"] == newest
 
 
+def test_uploaded_property_photo_beats_inspection_photo(client):
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    insp = client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A"}).json()
+    from_insp = client.post(f"/inspections/{insp['id']}/photos", files={"file": ("a.png", b"\x89PNG....", "image/png")}).json()["url"]
+    assert client.post(f"/properties/{pid}/photo", files={"file": ("x.txt", b"hi", "text/plain")}).status_code == 415
+    first = client.post(f"/properties/{pid}/photo", files={"file": ("p.jpg", b"\xff\xd8one", "image/jpeg")}).json()
+    assert first["has_photo"] and "/media/properties/" in first["cover_url"]
+    second = client.post(f"/properties/{pid}/photo", files={"file": ("q.jpg", b"\xff\xd8two", "image/jpeg")}).json()
+    assert second["cover_url"] != first["cover_url"]
+    media = lambda url: "/media/" + url.split("/media/", 1)[1]
+    assert client.get(media(second["cover_url"])).content == b"\xff\xd8two"
+    assert client.get(media(first["cover_url"])).status_code == 404  # the replaced file is deleted
+    assert client.get("/properties").json()[0]["cover_url"] == second["cover_url"]
+    cleared = client.delete(f"/properties/{pid}/photo").json()
+    assert cleared["has_photo"] is False and cleared["cover_url"] == from_insp
+
+
 def test_prices_must_be_above_zero(client, sent):
     pid = client.post("/properties", json=VILLA).json()["id"]
     client.post("/vendors", json={"name": "Shop", "email": "s@example.com", "categories": ["*"]})

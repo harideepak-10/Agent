@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { post } from "../api";
 import { useAuth } from "../auth";
 import Icon from "../icons";
-import { initials, useToast } from "../ui";
+import { initials, PasswordInput, useToast } from "../ui";
 
 export default function Account() {
   const { user, logout, can } = useAuth();
@@ -34,9 +34,9 @@ export default function Account() {
           <p className="eyebrow"><Icon name="key" size={14} />Security</p>
           <h2 style={{ marginBottom: 18 }}>Change password</h2>
           <div className="grid" style={{ gridTemplateColumns: "1fr" }}>
-            <label className="field">Current password<input name="current_password" type="password" autoComplete="current-password" required /></label>
-            <label className="field">New password<input name="new_password" type="password" minLength={8} autoComplete="new-password" required /></label>
-            <label className="field">Repeat new password<input name="confirm" type="password" minLength={8} autoComplete="new-password" required /></label>
+            <label className="field">Current password<PasswordInput name="current_password" autoComplete="current-password" required /></label>
+            <label className="field">New password<PasswordInput name="new_password" minLength={8} autoComplete="new-password" required /></label>
+            <label className="field">Repeat new password<PasswordInput name="confirm" minLength={8} autoComplete="new-password" required /></label>
             <button className="btn primary">Change password</button>
           </div>
         </form>

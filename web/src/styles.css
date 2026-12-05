@@ -474,7 +474,7 @@ details.cat[open] > summary .icon { transform: rotate(180deg); }
 @media (max-width: 1180px) {
   .kpis { grid-template-columns: repeat(2, 1fr); }
   .dash-grid { grid-template-columns: 1fr; }
-  .pd-layout { grid-template-columns: 1fr; }
+  .pd-layout { grid-template-columns: minmax(0, 1fr); }
   .pd-aside { position: static; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
 }
 @media (max-width: 900px) {
@@ -526,3 +526,23 @@ details.cat[open] > summary .icon { transform: rotate(180deg); }
   .facts.big { gap: 12px; font-size: .82rem; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ---------------------------------------------------------------- password show/hide */
+.pw { position: relative; display: block; }
+.pw input { padding-right: 46px; }
+.pw-toggle { position: absolute; top: 50%; right: 5px; transform: translateY(-50%); width: 36px; height: 36px; display: grid; place-items: center; border: 0; border-radius: 8px; background: none; color: var(--faint); cursor: pointer; transition: color .2s, background .2s; }
+.pw-toggle:hover { color: var(--gold-d); background: var(--gold-t); }
+.pw-toggle[aria-pressed="true"] { color: var(--gold-d); }
+.pw input::-ms-reveal { display: none; }
+
+/* ---------------------------------------------------------------- property cover photo picker */
+.photo-pick { position: relative; overflow: hidden; height: 190px; border-radius: 12px; border: 1px dashed var(--line3); background: var(--bg2); transition: background .2s, border-color .2s; }
+.photo-pick:hover { background: var(--gold-t); }
+.photo-pick.has { border-style: solid; border-color: var(--line2); }
+.photo-pick img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.photo-pick-drop { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 14px; padding: 18px; cursor: pointer; color: var(--gold-d); letter-spacing: normal; }
+.photo-pick-drop input { display: none; }
+.photo-pick-drop span { display: grid; gap: 2px; text-align: left; }
+.photo-pick-drop b { font-weight: 500; color: var(--ink); font-size: .92rem; }
+.photo-pick-drop small { font-weight: 400; color: var(--muted); font-size: .78rem; }
+.photo-pick-actions { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 6px; }

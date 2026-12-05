@@ -12,6 +12,8 @@ def run(engine: Engine) -> None:
         cols = {c["name"] for c in insp.get_columns("properties")}
         if "excluded_items" not in cols:
             conn.execute(text(f"ALTER TABLE properties ADD COLUMN excluded_items {json_type} DEFAULT '[]'"))
+        if "photo_path" not in cols:
+            conn.execute(text("ALTER TABLE properties ADD COLUMN photo_path VARCHAR(300)"))
         cols = {c["name"] for c in insp.get_columns("inspection_items")}
         if "not_applicable" not in cols:
             conn.execute(text("ALTER TABLE inspection_items ADD COLUMN not_applicable BOOLEAN DEFAULT FALSE"))

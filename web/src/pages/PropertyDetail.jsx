@@ -9,12 +9,12 @@ import Comparison, { groupRequests } from "./Comparison";
 import { useState } from "react";
 import ProductInput from "../ProductInput";
 import PrCard from "./PrCard";
-import PropertyFields, { PROPERTY_NUMBERS } from "./PropertyFields";
+import PropertyFields, { propertyBody, savePropertyPhoto } from "./PropertyFields";
 
 export default function PropertyDetail() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
-  const tab = params.get("tab") || "overview";
+  const tabParam = params.get("tab");
   const { can } = useAuth();
   const staff = can(...STAFF);
   const nav = useNavigate();
@@ -32,6 +32,8 @@ export default function PropertyDetail() {
 
   const { r, findings, inspections, prs } = data;
   const p = r.property;
+  // With no tab picked, open the one that fits where the property is: orders in progress live under Purchases.
+  const tab = tabParam || (["purchasing", "in_transit", "awaiting_install"].includes(r.stage) ? "purchases" : "overview");
   const cur = r.currency;
   const openF = findings.filter((f) => f.status === "open");
   const activePr = groupRequests(prs.filter((x) => !["installed", "cancelled", "rejected"].includes(x.status)));
@@ -43,6 +45,7 @@ export default function PropertyDetail() {
       const res = await post(`/properties/${id}/purchase-requests/auto`);
       if (res.created.length) toast("Buying plan created. It needs approval in Purchases.");
       if (res.unassigned_findings.length) toast(`${res.unassigned_findings.length} item(s) have no price yet. Set a price on them first.`, "error");
+      if (res.created.length) goTab("purchases");
       reload();
     } catch (e) { toast(e.message, "error"); }
   };
@@ -112,7 +115,7 @@ export default function PropertyDetail() {
   const last = inspections[0];
   const outstanding = findings.filter((f) => ["open", "requested"].includes(f.status));
   const photos = inspections.flatMap((i) => i.photos).slice(0, 6);
-  const goTab = (k) => setParams(k === "overview" ? {} : { tab: k });
+  const goTab = (k) => setParams({ tab: k });
   const next = {
     awaiting_inspection: <Link className="btn primary block" to={`/properties/${id}/inspect`}><Icon name="clipboard" size={16} />Start inspection</Link>,
     gaps_found: staff && openF.length > 0 ? <button className="btn primary block" onClick={autoRequests}><Icon name="sparkle" size={16} />Create buying plan</button>
@@ -196,10 +199,11 @@ export default function PropertyDetail() {
           {tab === "details" && staff && (
             <form className="panel" onSubmit={async (e) => {
               e.preventDefault();
-              try { await patch(`/properties/${id}`, formToObject(new FormData(e.target), PROPERTY_NUMBERS)); toast("Saved"); reload(); }
+              const fd = new FormData(e.target);
+              try { await patch(`/properties/${id}`, propertyBody(fd)); await savePropertyPhoto(id, fd); toast("Saved"); reload(); }
               catch (err) { toast(err.message, "error"); }
             }}>
-              <PropertyFields p={p} />
+              <PropertyFields key={p.cover_url || "none"} p={p} />
               <div className="pr-foot" style={{ marginTop: 20 }}>
                 <button type="button" className="btn danger" onClick={deleteProperty}>Delete property</button>
                 <button className="btn primary">Save changes</button>
