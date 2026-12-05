@@ -135,5 +135,6 @@ pytest -q
 
 - Use Postgres (`DATABASE_URL`). Tables are created on start-up; add Alembic before changing columns later.
 - Set `JWT_SECRET` to a long random value and change the admin password after first sign-in.
-- Photos are stored in `UPLOAD_DIR`; on Render's free plan that disk resets on deploy. Use a Render disk or S3.
+- Photos are shrunk to at most 1600 px (JPEG) and kept in the database (`stored_files`), so they survive deploys
+  on hosts whose disk resets (like Render's free plan). Each photo is about 200–400 KB; served at `/media/{key}`.
 - Catalog prices are estimates. Update them with `PATCH /catalog/{id}` to match your suppliers.

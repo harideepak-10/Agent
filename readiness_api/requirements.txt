@@ -10,3 +10,5 @@ PyJWT>=2.8
 anthropic>=0.40
 groq>=0.9
 pytest>=8.0
+Pillow>=10.4
+pillow-heif>=0.18
