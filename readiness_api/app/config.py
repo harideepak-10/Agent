@@ -56,6 +56,9 @@ class Settings:
     aftership_api_key: str = os.getenv("AFTERSHIP_API_KEY", "")
     aftership_base: str = os.getenv("AFTERSHIP_BASE", "https://api.aftership.com/tracking/2025-07").rstrip("/")
     tracking_refresh_minutes: int = int(os.getenv("TRACKING_REFRESH_MINUTES", "120"))
+    # Free hosting (Render free plan) puts the API to sleep after 15 idle minutes. When this is above 0 the API
+    # calls its own public /health this often so it stays awake. 0 = off (the default; local runs don't need it).
+    keep_awake_minutes: int = int(os.getenv("KEEP_AWAKE_MINUTES", "0"))
     online_price_sites: list[str] = field(default_factory=lambda: _list("ONLINE_PRICE_SITES") or ["amazon.in", "flipkart.com"])
     anthropic_web_search_tool: str = os.getenv("ANTHROPIC_WEB_SEARCH_TOOL", "web_search_20250305")
     # After an inspection is analysed, draft purchase requests automatically (still need approval).

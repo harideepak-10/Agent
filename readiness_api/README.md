@@ -139,8 +139,26 @@ pytest -q
 
 ## Production notes
 
-- Use Postgres (`DATABASE_URL`). Tables are created on start-up; add Alembic before changing columns later.
+- Use Postgres (`DATABASE_URL`). Tables are created and updated on start-up by the Alembic migrations in
+  `alembic/versions/` (see *Changing the database* below). Databases from before Alembic are upgraded automatically.
+- Render's free plan puts the API to sleep after 15 idle minutes, and the first request then takes about a minute.
+  `KEEP_AWAKE_MINUTES=10` (set in `render.yaml`) makes the API call its own `/health` so it stays awake, and
+  `.github/workflows/keep-awake.yml` wakes it every 14 minutes in case it fell asleep anyway. One always-on
+  service fits in Render's 750 free hours a month. A paid plan doesn't sleep; then set `KEEP_AWAKE_MINUTES=0`.
 - Set `JWT_SECRET` to a long random value and change the admin password after first sign-in.
 - Photos are shrunk to at most 1600 px (JPEG) and kept in the database (`stored_files`), so they survive deploys
   on hosts whose disk resets (like Render's free plan). Each photo is about 200–400 KB; served at `/media/{key}`.
 - Catalog prices are estimates. Update them with `PATCH /catalog/{id}` to match your suppliers.
+
+## Changing the database
+
+After changing `app/models.py`, make a migration and commit it with the change:
+
+```bash
+cd readiness_api
+alembic revision --autogenerate -m "add vendor rating"
+```
+
+Read the new file in `alembic/versions/` first. Autogenerate can't tell a rename from a drop-and-add, and it
+doesn't add new values to an existing Postgres enum; write those steps by hand. The app applies new migrations
+when it starts, so a deploy is all it takes. `pytest` fails if the models and the migrations don't match.
