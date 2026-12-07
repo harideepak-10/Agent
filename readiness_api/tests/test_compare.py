@@ -268,3 +268,24 @@ def test_online_prices_from_every_store(client, sent, monkeypatch, first_accept)
     kettle = next(r for r in plan["rows"] if r["name"] == "Electric kettle")
     assert [(x["store"], x["price"]) for x in kettle["online_all"]] == [("Flipkart", 875), ("Amazon", 899)]
     assert kettle["online"]["store"] == "Flipkart" and kettle["cheaper_online"]
+
+
+def test_catalog_search_name_is_sent_to_the_online_check(client, sent, monkeypatch, first_accept):
+    import app.services.compare as cm
+    seen = []
+
+    class Spy(FakeClaude):
+        def search_json(self, system, user, domains, max_uses=10):
+            seen.append(user)
+            return {"items": []}
+
+    monkeypatch.setattr(cm, "get_llm", lambda: Spy())
+    kettle = next(i for i in client.get("/catalog").json() if i["name"] == "Electric kettle")
+    assert kettle["search_name"] is None
+    r = client.patch(f"/catalog/{kettle['id']}", json={"search_name": "Prestige PKOSS 1.5L kettle"})
+    assert r.json()["search_name"] == "Prestige PKOSS 1.5L kettle"
+    pid = setup(client)
+    pr = next(iter(by_vendor(client, pid).values()))
+    client.post(f"/purchase-requests/{pr['id']}/online-prices")
+    assert '"search_for": "Prestige PKOSS 1.5L kettle"' in seen[0]
+    assert seen[0].count("search_for") == 1                     # only items that have one

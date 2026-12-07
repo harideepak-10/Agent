@@ -558,24 +558,6 @@ details.cat[open] > summary .icon { transform: rotate(180deg); }
 .h-body { padding: 4px 20px 18px; display: block; }
 .link-btn { border: 0; background: none; padding: 0; font: inherit; color: var(--gold-d); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 
-/* ---- Connections (admin) */
-.conn { grid-template-rows: auto 1fr auto; }
-.conn h3 { white-space: normal; font-size: 1.25rem; }
-.conn .person-top { align-items: flex-start; }
-.conn-icon { flex: none; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px; background: var(--raise); color: var(--muted); }
-.conn-icon.ok { background: var(--green-t); color: var(--green); }
-.conn-icon.wait { background: rgba(196,140,40,.12); color: #8C5E12; }
-.conn-body { display: grid; gap: 8px; justify-items: start; align-content: start; }
-.conn-body p { margin: 0; font-size: .86rem; line-height: 1.5; }
-.conn-need { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: .84rem; }
-.conn-need code { font: 500 .74rem ui-monospace, SFMono-Regular, Consolas, monospace; padding: 3px 7px; border-radius: 6px; background: var(--raise); color: var(--ink); }
-.conn-where { font-size: .8rem !important; }
-.conn-result { display: flex; gap: 6px; align-items: flex-start; padding: 8px 10px; border-radius: 10px; width: 100%; box-sizing: border-box; }
-.conn-result svg { flex: none; margin-top: 3px; }
-.conn-result.ok { background: var(--green-t); color: var(--green); }
-.conn-result.bad { background: var(--red-t); color: var(--red); }
-.conn .vfoot { margin-top: auto; }
-
 /* ---- Notifications */
 .mobile-top-r { display: flex; align-items: center; gap: 6px; }
 .icon-btn.bell { position: relative; }
@@ -648,5 +630,11 @@ tr.off td { color: var(--faint); }
 .vbar:nth-last-child(-n+2):hover .tip, .vbar:nth-last-child(-n+2):focus-visible .tip { transform: none; }
 
 /* Several stores' prices in one cell: the cheapest (used) first, others smaller below. */
-.online-prices { display: inline-grid; justify-items: end; gap: 2px; }
-.online-prices a.alt { font-size: .8rem; opacity: .8; }
+.online-prices { display: inline-grid; justify-items: end; gap: 8px; }
+.online-prices > span { display: grid; justify-items: end; gap: 1px; }
+.online-prices b { font-weight: 500; }
+.online-prices .alt { font-size: .8rem; opacity: .85; }
+/* The product the agent picked: its name, linking to the store page. */
+a.product, span.product { display: inline-block; max-width: 240px; font-size: .76rem; line-height: 1.35; color: var(--gold-d); text-align: inherit; }
+.online-prices .product { text-align: right; max-width: 220px; white-space: normal; }
+a.product svg { vertical-align: -1px; display: inline; }

@@ -27,6 +27,8 @@ first site, even when its price looks good. On each site find the cheapest suita
 Return JSON with one entry per item PER SITE where you found it:
 {"items": [{"name": "<item name exactly as given>", "store": "<Amazon|Flipkart|…>",
 "title": "<product title>", "price": <price for ONE unit in INR, number>, "url": "<product page URL>"}]}
+When an item has "search_for", search for exactly that product (that brand and model) and pick it,
+or the closest listing of the same brand and size; "name" stays the item name as given.
 Only include prices you actually saw. If an item isn't on a site, leave that entry out."""
 
 RECHECK_AFTER = timedelta(hours=24)
@@ -81,7 +83,11 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
             if l.name.lower() in seen:
                 continue
             seen.add(l.name.lower())
-            items.append({"name": l.name, "qty": l.qty, "unit": l.unit, "our_price_per_unit": l.unit_price_estimate})
+            item = {"name": l.name, "qty": l.qty, "unit": l.unit, "our_price_per_unit": l.unit_price_estimate}
+            cat = l.finding.catalog_item if l.finding else None
+            if cat is not None and cat.search_name:
+                item["search_for"] = cat.search_name          # the brand / product the team wants
+            items.append(item)
     if not items:
         raise ProcurementError("No items to check")
     user = (f"Sites: {', '.join(settings.online_price_sites)}\nCurrency: INR\nItems:\n"

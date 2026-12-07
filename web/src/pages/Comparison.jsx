@@ -1,5 +1,6 @@
 import { get, post } from "../api";
 import { STAFF, useAuth } from "../auth";
+import Icon from "../icons";
 import { useState } from "react";
 import { Loading, Modal, money, qty, useLoad, useModal, useToast } from "../ui";
 import PrCard from "./PrCard";
@@ -139,8 +140,11 @@ function OnlinePrices({ row, checked, cur }) {
   if (!all.length) return <span className="muted">{checked ? "Not found" : "—"}</span>;
   return (
     <span className="online-prices">{all.map((x, i) => (
-      <a key={x.store + i} href={x.url} target="_blank" rel="noopener noreferrer" title={x.title} className={i ? "alt" : ""}>
-        {money(x.price, cur)} <span className="muted">{x.store}</span></a>))}
+      <span key={x.store + i} className={i ? "alt" : ""}>
+        <b>{money(x.price, cur)} <span className="muted">{x.store}</span></b>
+        {x.url ? <a href={x.url} target="_blank" rel="noopener noreferrer" className="product">{x.title || "View product"} <Icon name="external" size={12} /></a>
+          : x.title && <span className="product">{x.title}</span>}
+      </span>))}
     </span>
   );
 }

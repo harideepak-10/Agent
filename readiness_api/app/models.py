@@ -156,6 +156,8 @@ class CatalogItem(Base):
     condition_value: Mapped[Optional[bool]] = mapped_column(Boolean)
     unit_price_estimate: Mapped[float] = mapped_column(Float, default=0)
     store_sku: Mapped[Optional[str]] = mapped_column(String(100))
+    # optional: what to search for online, e.g. "Prestige 1.5L stainless steel electric kettle"
+    search_name: Mapped[Optional[str]] = mapped_column(String(200))
     description: Mapped[Optional[str]] = mapped_column(Text)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 

@@ -15,7 +15,7 @@ export default function Catalog() {
   const groups = useMemo(() => {
     const t = q.trim().toLowerCase();
     const g = {};
-    for (const i of data || []) if (!t || `${i.name} ${i.category} ${i.description || ""}`.toLowerCase().includes(t)) (g[i.category] ||= []).push(i);
+    for (const i of data || []) if (!t || `${i.name} ${i.category} ${i.description || ""} ${i.search_name || ""}`.toLowerCase().includes(t)) (g[i.category] ||= []).push(i);
     return Object.entries(g).sort(([a], [b]) => a.localeCompare(b));
   }, [data, q]);
 
@@ -42,6 +42,9 @@ export default function Catalog() {
         <Field name="qty_rule" label="How many" value={i.qty_rule || "fixed"} options={RULES} />
         <Field name="qty" label="Quantity" type="number" step="0.5" min={0} value={i.qty ?? 1} />
         <Field name="unit_price_estimate" label="Price each (what vendors are asked to supply it at)" type="number" min={0.01} step="0.01" value={i.unit_price_estimate || ""} required />
+        <Field name="search_name" label="Search online as (optional)" value={i.search_name} wide
+          placeholder="e.g. Prestige PKOSS 1.5L electric kettle"
+          hint="Brand or exact product the agent looks for on Amazon and Flipkart. Leave empty to search by the item name." />
         <Field name="store_sku" label="Online store SKU" value={i.store_sku} />
         <Field name="description" label="Description" type="textarea" value={i.description} wide />
       </div>
@@ -63,12 +66,12 @@ export default function Catalog() {
           <section key={cat} className="card cat-block">
             <header className="card-head"><h2>{cat} <small>{items.length} {items.length === 1 ? "item" : "items"}</small></h2></header>
             <div className="table-wrap"><table>
-              <thead><tr><th>Item</th><th>How many</th><th className="num">Price each</th><th>Store SKU</th><th /></tr></thead>
+              <thead><tr><th>Item</th><th>How many</th><th className="num">Price each</th><th>Searched online as</th><th /></tr></thead>
               <tbody>{items.map((i) => (
                 <tr key={i.id}>
                   <td><strong>{i.name}</strong>{i.description && <div className="muted">{i.description}</div>}</td>
                   <td>{ruleText(i)} <span className="muted">{i.unit}</span></td>
-                  <td className="num">{money(i.unit_price_estimate)}</td><td className="muted">{i.store_sku || "—"}</td>
+                  <td className="num">{money(i.unit_price_estimate)}</td><td>{i.search_name || <span className="muted">Item name</span>}</td>
                   <td className="num"><button className="icon-btn" onClick={() => form(i)} aria-label={`Edit ${i.name}`} title="Edit"><Icon name="edit" size={16} /></button>
                     <button className="icon-btn" onClick={() => remove(i)} aria-label={`Delete ${i.name}`} title="Delete"><Icon name="trash" size={16} /></button></td>
                 </tr>))}</tbody>

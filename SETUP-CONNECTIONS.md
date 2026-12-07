@@ -17,8 +17,7 @@ Keys never go into the code or the web app. Add them in Render:
 
 1. Open the Render dashboard, then the **property-readiness-api** service.
 2. Go to **Environment**, click **Edit**, add or fill in the variable, and click **Save, rebuild and deploy**.
-3. When the deploy finishes, open the web app and sign in as an admin.
-4. Go to **Setup → Connections**. The card should say **Working**. Press **Test** to check it for real.
+3. When the deploy finishes, try it in the web app as described under each connection below.
 
 ---
 
@@ -34,7 +33,8 @@ Keys never go into the code or the web app. Add them in Render:
    | `LLM_PROVIDER` | `anthropic` |
    | `ANTHROPIC_API_KEY` | the key you copied |
 
-5. On the Connections page, press **Test** on *AI analysis*. It should say "AI replied: ready".
+5. To check it, submit an inspection with a note such as "curtain in bedroom 2 is torn". The findings should
+   include the curtain and a short summary. On a buying plan, **Preview Amazon / Flipkart prices** should show prices.
 
 The Amazon and Flipkart price check turns on with the same key. A free Groq key (`LLM_PROVIDER=groq`,
 `GROQ_API_KEY`) can do the analysis, but it cannot search the web, so there are no online prices with Groq.
@@ -57,7 +57,8 @@ Use a Gmail account for the business, for example `purchases.yourcompany@gmail.c
    | `SMTP_FROM` | the Gmail address |
    | `COMPANY_NAME` | your company name, used to sign the emails |
 
-4. Press **Test** on *Email to vendors*, enter your own address, and check the inbox and the spam folder.
+4. To check it, add yourself as a vendor with your own email and approve a small buying plan. The request should
+   arrive (look in spam too), and the order should show **Sent** rather than **Not sent**.
 
 Any other email service works the same way (Zoho, Outlook, Brevo, SendGrid): use its SMTP host, port, user and password.
 
@@ -89,17 +90,17 @@ This takes the longest because Meta has to approve a message template.
    | `WHATSAPP_TEMPLATE` | the template name, e.g. `vendor_request` |
    | `WHATSAPP_TEMPLATE_LANG` | the template's language code. Only needed if it isn't `en` (for example `en_US`) |
 
-6. Press **Test** on *WhatsApp to vendors* and enter your own number with the country code.
+6. To check it, add yourself as a vendor with your WhatsApp number (with the country code) and approve a small
+   buying plan. The request should arrive on WhatsApp.
 
-Without a template, WhatsApp only delivers to people who messaged your number in the last 24 hours. The card
-shows **One more step** until `WHATSAPP_TEMPLATE` is set.
+Without a template, WhatsApp only delivers to people who messaged your number in the last 24 hours.
 
 ## 4. Courier tracking (AfterShip)
 
 1. Create an account at [aftership.com](https://www.aftership.com).
 2. Go to **Settings → API keys**, create a key and copy it.
 3. In Render, set `AFTERSHIP_API_KEY` to that key.
-4. Press **Test** on *Courier tracking*. It should say "AfterShip accepted the key".
+4. To check it, add a real tracking number to an order. Within two hours its status should follow the courier.
 
 When a vendor or store adds a tracking number, the agent checks it every two hours (`TRACKING_REFRESH_MINUTES`)
 and moves the order to dispatched or delivered.

@@ -100,8 +100,8 @@ curl -X POST $API/purchase-requests/1/approve -H "$AUTH" -H "Content-Type: appli
 ## Connections
 
 Step-by-step setup for AI, email, WhatsApp and courier tracking is in
-[SETUP-CONNECTIONS.md](../SETUP-CONNECTIONS.md). Admins can see what's switched on, and send a test, on the web
-app's **Setup → Connections** page (`GET /system/connections`, `POST /system/connections/{key}/test`).
+[SETUP-CONNECTIONS.md](../SETUP-CONNECTIONS.md). The API can also report what's switched on and send a test
+(`GET /system/connections`, `POST /system/connections/{key}/test`, admin only).
 
 ## Buying channels
 

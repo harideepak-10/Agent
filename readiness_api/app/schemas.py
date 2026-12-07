@@ -82,6 +82,7 @@ class CatalogItemIn(BaseModel):
     condition_value: Optional[bool] = None
     unit_price_estimate: float = Field(..., gt=0, description="Estimated price for one unit; must be above 0")
     store_sku: Optional[str] = None
+    search_name: Optional[str] = Field(None, max_length=200, description="Optional brand / product name the agent searches for online")
     description: Optional[str] = None
     active: bool = True
 
@@ -96,6 +97,7 @@ class CatalogItemUpdate(BaseModel):
     condition_value: Optional[bool] = None
     unit_price_estimate: Optional[float] = Field(None, gt=0)
     store_sku: Optional[str] = None
+    search_name: Optional[str] = Field(None, max_length=200)
     description: Optional[str] = None
     active: Optional[bool] = None
 
