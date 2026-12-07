@@ -1,9 +1,11 @@
-# Render Blueprint — Render dashboard → New → Blueprint → pick this repo.
+# DEMO of the earlier UI (branch demo-old-ui). Separate services and a separate database from the live app.
+# Render dashboard → New → Blueprint → pick this repo and the demo-old-ui branch.
 services:
   - type: web
-    name: property-readiness-api
+    name: property-readiness-demo-api
     runtime: python
     plan: free
+    branch: demo-old-ui
     rootDir: readiness_api
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
@@ -12,77 +14,52 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.7
-      - key: DATABASE_URL            # Postgres URL (Neon / Supabase / a paid Render DB) — entered in the dashboard
+      - key: DATABASE_URL            # a NEW empty Postgres (e.g. a second Neon database), never the live one
         sync: false
-      - key: JWT_SECRET               # signs login sessions
+      - key: JWT_SECRET
         generateValue: true
-      - key: ADMIN_EMAIL              # first admin account, created on first start
+      - key: ADMIN_EMAIL              # demo admin account, created on first start
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
       - key: ADMIN_NAME
         sync: false
-      - key: ALLOWED_ORIGINS          # the web app's address
-        value: https://property-readiness-web.onrender.com
-      - key: API_KEYS                 # optional: for other systems calling the API (X-API-Key)
+      - key: ALLOWED_ORIGINS
+        value: https://property-readiness-demo-web.onrender.com
+      - key: API_KEYS
         generateValue: true
       - key: PUBLIC_BASE_URL
-        value: https://property-readiness-api.onrender.com   # change if Render gives a different URL
+        value: https://property-readiness-demo-api.onrender.com   # change if Render gives a different URL
       - key: COMPANY_NAME
         sync: false
       - key: CURRENCY
         value: INR
-      - key: LLM_PROVIDER
-        value: anthropic
+      - key: LLM_PROVIDER             # set to anthropic and add ANTHROPIC_API_KEY to show AI notes; works without
+        value: none
       - key: ANTHROPIC_API_KEY
         sync: false
-      - key: GROQ_API_KEY
-        sync: false
-      - key: SMTP_HOST
-        sync: false
-      - key: SMTP_PORT
-        value: "587"
-      - key: SMTP_USER
-        sync: false
-      - key: SMTP_PASSWORD
-        sync: false
-      - key: SMTP_FROM
-        sync: false
-      - key: WHATSAPP_TOKEN
-        sync: false
-      - key: WHATSAPP_PHONE_NUMBER_ID
-        sync: false
-      - key: WHATSAPP_TEMPLATE
-        sync: false
-      - key: STORE_API_BASE
-        sync: false
-      - key: STORE_API_KEY
-        sync: false
-      - key: STORE_WEBHOOK_SECRET
-        generateValue: true
       - key: UPLOAD_DIR
-        value: /tmp/uploads           # not permanent on Render free; add a disk or S3 for real photos
+        value: /tmp/uploads
       - key: PRICING_MODE
-        value: best_price             # or first_accept
+        value: best_price
       - key: VENDOR_REPLY_HOURS
         value: "24"
-      - key: AFTERSHIP_API_KEY        # courier tracking for online orders (aftership.com)
-        sync: false
 
-  # ---------- Team web app (React, static site) ----------
+  # ---------- Demo web app (earlier UI) ----------
   - type: web
-    name: property-readiness-web
+    name: property-readiness-demo-web
     runtime: static
+    branch: demo-old-ui
     rootDir: web
     buildCommand: npm ci && npm run build
     staticPublishPath: dist
     autoDeploy: true
     routes:
-      - type: rewrite              # let React Router handle every page
+      - type: rewrite
         source: /*
         destination: /index.html
     envVars:
-      - key: VITE_API_URL           # change if the API has a different URL
-        value: https://property-readiness-api.onrender.com
+      - key: VITE_API_URL             # change if the demo API has a different URL
+        value: https://property-readiness-demo-api.onrender.com
       - key: VITE_APP_NAME
-        value: Property Readiness
+        value: Property Readiness (demo)
