@@ -133,4 +133,3 @@ def downgrade() -> None:
         batch_op.drop_column('gap_report')
         batch_op.drop_column('rejection_reason')
         batch_op.drop_column('requires_admin')
-        

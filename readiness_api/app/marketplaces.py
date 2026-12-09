@@ -106,4 +106,3 @@ def amazon_cart_url(country: Optional[str], default: str = "CA") -> Optional[str
     """Pre-filled "add to cart" address for the country's Amazon site, or None where Amazon isn't listed."""
     domain = profile(country, default).amazon
     return f"https://www.{domain}/gp/aws/cart/add.html" if domain else None
-    

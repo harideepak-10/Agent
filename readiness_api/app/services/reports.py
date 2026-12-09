@@ -105,7 +105,7 @@ def summary(db: Session, months: int = 12) -> dict:
         stages[s.value] += 1
 
     days = _days_to_ready(db, prs)
-    currency = prs[0].currency if prs else "INR"
+    currency = prs[0].currency if prs else "CAD"
     return {
         "currency": currency,
         "spent": round(spent, 2),

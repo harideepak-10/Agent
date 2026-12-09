@@ -59,6 +59,9 @@ def on_event(pr: PurchaseRequest, status: str, actor: str, note: Optional[str]) 
         "back_on_list": ("problem", f"Items for {place} are back on the list", note),
         "dispatched": ("delivery", f"{pr.number} is on the way to {place}", note),
         "delivered": ("delivery", f"{pr.number} was delivered to {place}. Install it", note),
+        "needs_admin": ("quote", f"{pr.number} for {place} needs an admin to approve", note),
+        "short_delivery": ("problem", f"{pr.number}: items were short on arrival at {place}", note),
+        "shipment_exception": ("problem", f"A package for {pr.number} has a delivery problem", note),
     }.get(status)
     if status == "cancelled" and actor == "vendor":
         msg = ("problem", f"{vendor} can't supply {pr.number}", note)

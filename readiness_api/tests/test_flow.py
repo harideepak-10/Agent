@@ -2,10 +2,10 @@
 from app import stores
 from app.routers import inspections as insp_router
 
-VILLA = {"code": "GOA-0142", "name": "Sea Breeze", "property_type": "villa", "bedrooms": 3, "bathrooms": 2,
-         "beds": 4, "max_guests": 8, "has_kitchen": True, "self_checkin": False, "street": "12 Beach Road",
-         "city": "Goa", "postal_code": "403515", "country": "India", "site_contact_name": "Suresh",
-         "site_contact_phone": "+91 90000 00000"}
+VILLA = {"code": "TOR-0142", "name": "Sea Breeze", "property_type": "villa", "bedrooms": 3, "bathrooms": 2,
+         "beds": 4, "max_guests": 8, "has_kitchen": True, "self_checkin": False, "street": "12 Lakeshore Road",
+         "city": "Toronto", "postal_code": "M5V 2T6", "country": "Canada", "site_contact_name": "Suresh",
+         "site_contact_phone": "+1 416 555 0100"}
 
 
 def checklist(client, pid):
@@ -37,25 +37,25 @@ def test_property_crud_and_checklist(client):
     assert client.post("/properties", json=VILLA).status_code == 409
     cl = checklist(client, pid)
     assert cl["smoke_detector"]["required_qty"] == 4      # 3 bedrooms + 1
-    assert cl["bed_linen_set"]["required_qty"] == 8       # 2 per bed
-    assert cl["towel_set"]["required_qty"] == 16          # 2 per guest
+    assert cl["sheet_set"]["required_qty"] == 8           # 2 per bed
+    assert cl["bath_towel_set"]["required_qty"] == 3      # 1 per bedroom
     assert "key_lockbox" in cl and "kettle" in cl         # always on the list until marked "not needed"
 
 
 def test_full_vendor_flow(client, sent):
     pid = client.post("/properties", json=VILLA).json()["id"]
     vendor = client.post("/vendors", json={"name": "Goa Home Supplies", "email": "shop@example.com",
-                                           "channel": "email", "categories": ["*"], "cities": ["goa"]}).json()
+                                           "channel": "email", "categories": ["*"], "cities": ["toronto"]}).json()
     cl = checklist(client, pid)
-    items = full_inspection(cl, co_detector=(0, 0), bed_linen_set=(6, 1), towel_set=(10, 0))
+    items = full_inspection(cl, co_detector=(0, 0), sheet_set=(6, 1), bath_towel_set=(1, 0))
     items.append({"name": "Bathroom mirror", "category": "Bathroom", "condition": "damaged",
                   "present_qty": 1, "damaged_qty": 1, "needed_qty": 1, "notes": "cracked"})
     insp = client.post(f"/properties/{pid}/inspections", json={"inspector_name": "Anu", "items": items}).json()
     res = client.post(f"/inspections/{insp['id']}/submit").json()
     f = {x["name"]: x for x in res["findings"]}
     assert f["Carbon monoxide detector"]["shortfall_qty"] == 1
-    assert f["Bed linen set"]["shortfall_qty"] == 3       # 8 needed, 5 usable
-    assert f["Towel set (bath + hand)"]["shortfall_qty"] == 6
+    assert f["Sheet set"]["shortfall_qty"] == 3           # 8 needed, 5 usable
+    assert f["Bath towel set"]["shortfall_qty"] == 2      # 3 needed, 1 present
     assert f["Bathroom mirror"]["reason"] == "damaged"
 
     # the mirror isn't in the catalog, so it has no price and waits for the team to set one (dismissed here)
@@ -106,8 +106,8 @@ def test_team_records_acceptance_and_declined_item_reopens(client, sent):
     pr = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
     pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={"approved_by": "D"}).json()
     co = next(l for l in pr["lines"] if l["name"].startswith("Carbon"))
-    pr = client.post(f"/purchase-requests/{pr['id']}/accept", json={"line_ids": [co["id"]], "prices": {str(co["id"]): 2500}}).json()
-    assert pr["status"] == "quote_review" and pr["quoted_total"] == co["qty"] * 2500          # vendor's own price
+    pr = client.post(f"/purchase-requests/{pr['id']}/accept", json={"line_ids": [co["id"]], "prices": {str(co["id"]): 50}}).json()
+    assert pr["status"] == "quote_review" and pr["quoted_total"] == co["qty"] * 50          # vendor's own price
     assert client.post(f"/purchase-requests/{pr['id']}/accept", json={"line_ids": [], "prices": {}}).status_code == 409
     pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={}).json()
     assert pr["status"] == "confirmed"
@@ -303,5 +303,5 @@ def test_not_needed_items_are_remembered(client, sent):
     rest.append({"catalog_item_id": cl["kettle"]["catalog_item_id"], "present_qty": 0})
     client.post(f"/properties/{pid}/inspections", json={"inspector_name": "C", "submit": True, "items": rest})
     names = [f["name"] for f in client.get(f"/properties/{pid}/findings").json() if f["status"] in ("open", "requested")]
-    assert names == ["Electric kettle"]
+    assert names == ["Electric kettle (1.7 L)"]
     assert cl["key_lockbox"]["catalog_item_id"] in client.get(f"/properties/{pid}").json()["excluded_items"]

@@ -418,6 +418,10 @@ class ShipmentLine(Base):
     shipment: Mapped[Shipment] = relationship(back_populates="items")
     line: Mapped[PurchaseLine] = relationship()
 
+    @property
+    def name(self) -> str:
+        return self.line.name if self.line is not None else ""
+
 
 class ApprovalRecord(Base):
     """Who decided what on a purchase request, and why. Kept forever; never edited."""
@@ -454,4 +458,3 @@ class OnboardingStep(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     property: Mapped[Property] = relationship(back_populates="onboarding_steps")
-    

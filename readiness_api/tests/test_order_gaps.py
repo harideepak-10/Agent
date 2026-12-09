@@ -103,4 +103,3 @@ def test_amazon_cart_uses_the_property_countrys_site(client, monkeypatch):
             db.commit()
             amazon = [c for c in order_doc.carts(db, db.get(PurchaseRequest, rid).property) if c["store"] == "Amazon"]
             assert amazon[0]["cart_link"] is None
-            
