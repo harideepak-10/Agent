@@ -5,7 +5,7 @@ from tests.test_flow import VILLA, checklist, full_inspection
 
 
 class FakeClaude(AnthropicClient):
-    """Kettle catalog price is 1300: Amazon has it for 899. Iron (catalog 2200) is dearer online."""
+    """Kettle catalog price is 35: Amazon has it for 28. Iron (catalog 35) is dearer online."""
     calls = 0
 
     def __init__(self):
@@ -13,10 +13,10 @@ class FakeClaude(AnthropicClient):
 
     def search_json(self, system, user, domains, max_uses=10):
         FakeClaude.calls += 1
-        assert "amazon.in" in domains
+        assert "amazon.ca" in domains
         return {"items": [
-            {"name": "Electric kettle", "store": "Amazon", "title": "1.5L kettle", "price": 899, "url": "https://www.amazon.in/dp/X"},
-            {"name": "Iron and board", "store": "Flipkart", "price": 3100, "url": "https://www.flipkart.com/p/Y"},
+            {"name": "Electric kettle (1.7 L)", "store": "Amazon", "title": "1.5L kettle", "price": 28, "url": "https://www.amazon.ca/dp/X"},
+            {"name": "Iron", "store": "Walmart", "price": 50, "url": "https://www.walmart.ca/p/Y"},
             {"name": "Nonsense", "price": 0}]}
 
 
@@ -35,8 +35,8 @@ def fake_ai(monkeypatch):
 def setup(client, vendors=("Goa Home Supplies", "Panjim Traders")):
     pid = client.post("/properties", json=VILLA).json()["id"]
     for i, name in enumerate(vendors):
-        client.post("/vendors", json={"name": name, "email": f"v{i}@example.com", "cities": ["Goa"]})
-    client.post("/vendors", json={"name": "Mumbai Mart", "email": "c@example.com", "cities": ["Mumbai"]})  # other city
+        client.post("/vendors", json={"name": name, "email": f"v{i}@example.com", "cities": ["Toronto"]})
+    client.post("/vendors", json={"name": "Mumbai Mart", "email": "c@example.com", "cities": ["Vancouver"]})  # other city
     cl = checklist(client, pid)
     client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True,
                "items": full_inspection(cl, kettle=(0, 0), iron=(0, 0))})
@@ -66,24 +66,24 @@ def test_online_when_cheaper_rest_to_vendors_first_to_accept(client, sent, monke
     client.post(f"/purchase-requests/{prs[0]['id']}/approve", json={})
     assert FakeClaude.calls == 1
     prs = by_vendor(client, pid)
-    online = prs["Online (Amazon / Flipkart)"]
+    online = prs["Online stores"]
     assert online["buy_online"] and online["status"] == "approved"
-    assert [l["name"] for l in online["lines"]] == ["Electric kettle"]
-    assert online["lines"][0]["buy_url"] == "https://www.amazon.in/dp/X" and online["quoted_total"] == 899
+    assert [l["name"] for l in online["lines"]] == ["Electric kettle (1.7 L)"]
+    assert online["lines"][0]["buy_url"] == "https://www.amazon.ca/dp/X" and online["quoted_total"] == 28
     for v in ("Goa Home Supplies", "Panjim Traders"):
-        assert prs[v]["status"] == "sent" and [l["name"] for l in prs[v]["lines"]] == ["Iron and board"]
-    assert len(sent) == 2 and "2200" in sent[0][3] and "fixed prices" in sent[0][3]
+        assert prs[v]["status"] == "sent" and [l["name"] for l in prs[v]["lines"]] == ["Iron"]
+    assert len(sent) == 2 and "35" in sent[0][3] and "fixed prices" in sent[0][3]
 
     # vendor page: fixed price, no price entry
     view = client.get(f"/vendor/r/{token(prs['Panjim Traders'])}/data").json()
-    assert view["can_accept"] and view["lines"][0]["unit_price"] == 2200
+    assert view["can_accept"] and view["lines"][0]["unit_price"] == 35
     # online request has no vendor page
     assert client.get(f"/vendor/r/{token(online)}/data").status_code == 404
 
     # Panjim accepts first -> confirmed; Goa's request closes and Goa is told
     line = prs["Panjim Traders"]["lines"][0]["id"]
     view = client.post(f"/vendor/r/{token(prs['Panjim Traders'])}/accept", json={"line_ids": [line], "eta": "2026-12-10"}).json()
-    assert view["status"] == "quote_review" and view["quoted_total"] == 2200
+    assert view["status"] == "quote_review" and view["quoted_total"] == 35
     client.post(f"/purchase-requests/{prs['Panjim Traders']['id']}/approve", json={})
     goa = client.get(f"/purchase-requests/{prs['Goa Home Supplies']['id']}").json()
     assert goa["status"] == "cancelled" and goa["lines"][0]["note"] == "Supplied by another vendor"
@@ -93,16 +93,16 @@ def test_online_when_cheaper_rest_to_vendors_first_to_accept(client, sent, monke
     assert late.status_code in (404, 409)
 
     # team buys the kettle online
-    assert findings(client, pid) == {"Electric kettle": "requested", "Iron and board": "ordered"}
+    assert findings(client, pid) == {"Electric kettle (1.7 L)": "requested", "Iron": "ordered"}
     out = client.post(f"/purchase-requests/{online['id']}/bought", json={"order_id": "403-123"}).json()
     assert out["status"] == "confirmed" and out["external_order_id"] == "403-123"
-    assert findings(client, pid) == {"Electric kettle": "ordered", "Iron and board": "ordered"}
+    assert findings(client, pid) == {"Electric kettle (1.7 L)": "ordered", "Iron": "ordered"}
 
     plan = client.get(f"/purchase-requests/{online['id']}/plan").json()
     rows = {r["name"]: r for r in plan["rows"]}
-    assert rows["Electric kettle"]["source"] == "Amazon (online)" and rows["Electric kettle"]["state"] == "bought"
-    assert rows["Iron and board"]["source"] == "Panjim Traders" and rows["Iron and board"]["state"] == "ordered"
-    assert plan["online_saving"] == 401
+    assert rows["Electric kettle (1.7 L)"]["source"] == "Amazon (online)" and rows["Electric kettle (1.7 L)"]["state"] == "bought"
+    assert rows["Iron"]["source"] == "Panjim Traders" and rows["Iron"]["state"] == "ordered"
+    assert plan["online_saving"] == 7
 
 
 def test_partial_accept_and_decline_reopens(client, sent, first_accept):
@@ -110,20 +110,20 @@ def test_partial_accept_and_decline_reopens(client, sent, first_accept):
     prs = list(by_vendor(client, pid).values())
     client.post(f"/purchase-requests/{prs[0]['id']}/approve", json={})
     prs = by_vendor(client, pid)
-    assert "Online (Amazon / Flipkart)" not in prs
+    assert "Online stores" not in prs
     goa, pan = prs["Goa Home Supplies"], prs["Panjim Traders"]
-    kettle = {l["name"]: l["id"] for l in goa["lines"]}["Electric kettle"]
+    kettle = {l["name"]: l["id"] for l in goa["lines"]}["Electric kettle (1.7 L)"]
     # Goa takes the kettle only, then the team confirms
     client.post(f"/vendor/r/{token(goa)}/accept", json={"line_ids": [kettle]})
-    assert findings(client, pid) == {"Electric kettle": "requested", "Iron and board": "requested"}
+    assert findings(client, pid) == {"Electric kettle (1.7 L)": "requested", "Iron": "requested"}
     client.post(f"/purchase-requests/{goa['id']}/approve", json={})
-    assert findings(client, pid) == {"Electric kettle": "ordered", "Iron and board": "requested"}  # Panjim may still take the iron
+    assert findings(client, pid) == {"Electric kettle (1.7 L)": "ordered", "Iron": "requested"}  # Panjim may still take the iron
     view = client.get(f"/vendor/r/{token(pan)}/data").json()
-    assert [l["name"] for l in view["lines"] if l["available"] is None] == ["Iron and board"]
+    assert [l["name"] for l in view["lines"] if l["available"] is None] == ["Iron"]
     # Panjim can't supply anything -> iron goes back on the list
     view = client.post(f"/vendor/r/{token(pan)}/accept", json={"line_ids": []}).json()
     assert view["status"] == "cancelled"
-    assert findings(client, pid) == {"Electric kettle": "ordered", "Iron and board": "open"}
+    assert findings(client, pid) == {"Electric kettle (1.7 L)": "ordered", "Iron": "open"}
 
 
 def test_no_vendor_buys_online_only_what_is_cheaper(client, sent, monkeypatch):
@@ -132,8 +132,8 @@ def test_no_vendor_buys_online_only_what_is_cheaper(client, sent, monkeypatch):
     prs = client.get("/purchase-requests", params={"property_id": pid}).json()
     assert len(prs) == 1 and prs[0]["buy_online"]
     out = client.post(f"/purchase-requests/{prs[0]['id']}/approve", json={}).json()
-    assert out["status"] == "approved" and [l["name"] for l in out["lines"]] == ["Electric kettle"]
-    assert findings(client, pid) == {"Electric kettle": "requested", "Iron and board": "open"}
+    assert out["status"] == "approved" and [l["name"] for l in out["lines"]] == ["Electric kettle (1.7 L)"]
+    assert findings(client, pid) == {"Electric kettle (1.7 L)": "requested", "Iron": "open"}
 
 
 def test_team_declines_acceptance_items_go_back_to_other_vendor(client, sent, first_accept):
@@ -143,7 +143,7 @@ def test_team_declines_acceptance_items_go_back_to_other_vendor(client, sent, fi
     prs = by_vendor(client, pid)
     goa, pan = prs["Goa Home Supplies"], prs["Panjim Traders"]
     client.post(f"/vendor/r/{token(goa)}/accept", json={"line_ids": [l["id"] for l in goa["lines"]],
-                                                         "prices": {str(goa["lines"][0]["id"]): 5000}})
+                                                         "prices": {str(goa["lines"][0]["id"]): 90}})
     assert all(l["available"] is False for l in client.get(f"/vendor/r/{token(pan)}/data").json()["lines"])
     client.post(f"/purchase-requests/{goa['id']}/reject", json={"reason": "too expensive"})
     view = client.get(f"/vendor/r/{token(pan)}/data").json()
@@ -157,7 +157,7 @@ def test_typed_catalog_name_gets_catalog_price(client):
     items = full_inspection(cl) + [{"name": "electric kettle", "condition": "missing", "needed_qty": 1}]
     client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True, "items": items})
     f = client.get(f"/properties/{pid}/findings").json()
-    assert len(f) == 1 and f[0]["unit_price_estimate"] == 1300 and f[0]["category"] == "Kitchen"
+    assert len(f) == 1 and f[0]["unit_price_estimate"] == 35 and f[0]["category"] == "Kitchen"
 
 
 def test_reject_rejects_whole_plan(client, sent):
@@ -188,37 +188,37 @@ def test_catalog_delete(client):
 # ---------------------------------------------------------------- best price (default)
 
 def test_best_price_vendor_vs_online(client, sent, monkeypatch):
-    """Kettle: catalog 1300, Amazon 899, Goa 850 -> Goa. Iron: catalog 2200, Flipkart 3100, Panjim 2100,
+    """Kettle: catalog 35, Amazon 28, Goa 27 -> Goa. Iron: catalog 35, Walmart 50, Panjim 33,
     Goa can't -> Panjim. Unpicked/no-reply vendors are told."""
     fake_ai(monkeypatch)
     pid = setup(client, vendors=("Goa Home Supplies", "Panjim Traders", "Mapusa Mart"))
     prs = list(by_vendor(client, pid).values())
     client.post(f"/purchase-requests/{prs[0]['id']}/approve", json={})
     prs = by_vendor(client, pid)
-    assert "Online (Amazon / Flipkart)" not in prs                    # nothing decided yet
+    assert "Online stores" not in prs                    # nothing decided yet
     goa, pan = prs["Goa Home Supplies"], prs["Panjim Traders"]
     assert goa["status"] == "sent" and goa["reply_by"] and len(goa["lines"]) == 2
     assert "best price gets the order" in sent[0][3]
     ids = lambda pr: {l["name"]: l["id"] for l in pr["lines"]}
-    v = client.post(f"/vendor/r/{token(goa)}/accept", json={"line_ids": [ids(goa)["Electric kettle"]],
-                    "prices": {str(ids(goa)["Electric kettle"]): 850}}).json()
+    v = client.post(f"/vendor/r/{token(goa)}/accept", json={"line_ids": [ids(goa)["Electric kettle (1.7 L)"]],
+                    "prices": {str(ids(goa)["Electric kettle (1.7 L)"]): 27}}).json()
     assert v["status"] == "quote_review"
     client.post(f"/vendor/r/{token(pan)}/accept", json={"line_ids": list(ids(pan).values()),
-                "prices": {str(ids(pan)["Iron and board"]): 2100}})
-    # Panjim's kettle at catalog 1300 doesn't take it from Goa: nothing is taken before the decision
+                "prices": {str(ids(pan)["Iron"]): 33}})
+    # Panjim's kettle at catalog 35 doesn't take it from Goa: nothing is taken before the decision
     plan = client.get(f"/purchase-requests/{goa['id']}/plan").json()
     assert plan["mode"] == "best_price" and plan["deciding"] and not plan["ready"]      # Mapusa hasn't replied
     rec = {o["name"]: o for o in plan["offers"]}
-    assert rec["Electric kettle"]["recommended"] == str(goa["id"])
-    assert rec["Iron and board"]["recommended"] == str(pan["id"])
+    assert rec["Electric kettle (1.7 L)"]["recommended"] == str(goa["id"])
+    assert rec["Iron"]["recommended"] == str(pan["id"])
 
     # override: buy the kettle on Amazon instead
-    client.post(f"/purchase-requests/{goa['id']}/decide", json={"choices": {rec["Electric kettle"]["key"]: "online"}})
+    client.post(f"/purchase-requests/{goa['id']}/decide", json={"choices": {rec["Electric kettle (1.7 L)"]["key"]: "online"}})
     prs = by_vendor(client, pid)
-    assert prs["Panjim Traders"]["status"] == "confirmed" and prs["Panjim Traders"]["quoted_total"] == 2100
+    assert prs["Panjim Traders"]["status"] == "confirmed" and prs["Panjim Traders"]["quoted_total"] == 33
     assert prs["Goa Home Supplies"]["status"] == "cancelled" and prs["Mapusa Mart"]["status"] == "cancelled"
-    online = prs["Online (Amazon / Flipkart)"]
-    assert online["status"] == "approved" and online["quoted_total"] == 899
+    online = prs["Online stores"]
+    assert online["status"] == "approved" and online["quoted_total"] == 28
     subjects = [m[2] for m in sent]
     assert any("not selected" in x for x in subjects) and any("closed" in x for x in subjects)
     assert any(x.startswith("Order confirmed") for x in subjects)
@@ -235,28 +235,28 @@ def test_best_price_default_choice_and_nothing_cheap(client, sent):
     goa, pan = prs["Goa Home Supplies"], prs["Panjim Traders"]
     ids = {l["name"]: l["id"] for l in goa["lines"]}
     client.post(f"/vendor/r/{token(goa)}/accept", json={"line_ids": list(ids.values()),
-                "prices": {str(ids["Iron and board"]): 2600}})          # iron above catalog
+                "prices": {str(ids["Iron"]): 60}})          # iron above catalog
     client.post(f"/vendor/r/{token(pan)}/accept", json={"line_ids": []})  # can't supply
     plan = client.get(f"/purchase-requests/{goa['id']}/plan").json()
     assert plan["ready"]                                                  # everyone replied
-    iron = next(o for o in plan["offers"] if o["name"] == "Iron and board")
+    iron = next(o for o in plan["offers"] if o["name"] == "Iron")
     assert iron["over_catalog"] and iron["recommended"] == str(goa["id"])
     # team says no to the expensive iron
     client.post(f"/purchase-requests/{goa['id']}/decide", json={"choices": {iron["key"]: "none"}})
-    assert findings(client, pid) == {"Electric kettle": "ordered", "Iron and board": "open"}
+    assert findings(client, pid) == {"Electric kettle (1.7 L)": "ordered", "Iron": "open"}
     goa = client.get(f"/purchase-requests/{goa['id']}").json()
-    assert goa["status"] == "confirmed" and goa["quoted_total"] == 1300
+    assert goa["status"] == "confirmed" and goa["quoted_total"] == 35
 
 
 class BothStores(FakeClaude):
-    """The same kettle on Amazon and Flipkart (twice on Flipkart: the cheaper listing is kept)."""
+    """The same kettle on Amazon and Walmart (twice on Walmart: the cheaper listing is kept)."""
 
     def search_json(self, system, user, domains, max_uses=10):
-        assert "flipkart.com" in domains and "EVERY site" in system
+        assert "walmart.ca" in domains and "EVERY site" in system
         return {"items": [
-            {"name": "Electric kettle", "store": "Amazon.in", "price": 899, "url": "https://www.amazon.in/dp/X"},
-            {"name": "Electric kettle", "store": "flipkart", "price": 949, "url": "https://www.flipkart.com/p/A"},
-            {"name": "Electric kettle", "store": "Flipkart", "price": 875, "url": "https://www.flipkart.com/p/B"}]}
+            {"name": "Electric kettle (1.7 L)", "store": "Amazon.ca", "price": 28, "url": "https://www.amazon.ca/dp/X"},
+            {"name": "Electric kettle (1.7 L)", "store": "walmart", "price": 31, "url": "https://www.walmart.ca/p/A"},
+            {"name": "Electric kettle (1.7 L)", "store": "Walmart", "price": 27, "url": "https://www.walmart.ca/p/B"}]}
 
 
 def test_online_prices_from_every_store(client, sent, monkeypatch, first_accept):
@@ -265,9 +265,9 @@ def test_online_prices_from_every_store(client, sent, monkeypatch, first_accept)
     pid = setup(client)
     pr = next(iter(by_vendor(client, pid).values()))
     plan = client.post(f"/purchase-requests/{pr['id']}/online-prices").json()
-    kettle = next(r for r in plan["rows"] if r["name"] == "Electric kettle")
-    assert [(x["store"], x["price"]) for x in kettle["online_all"]] == [("Flipkart", 875), ("Amazon", 899)]
-    assert kettle["online"]["store"] == "Flipkart" and kettle["cheaper_online"]
+    kettle = next(r for r in plan["rows"] if r["name"] == "Electric kettle (1.7 L)")
+    assert [(x["store"], x["price"]) for x in kettle["online_all"]] == [("Walmart", 27), ("Amazon", 28)]
+    assert kettle["online"]["store"] == "Walmart" and kettle["cheaper_online"]
 
 
 def test_catalog_search_name_is_sent_to_the_online_check(client, sent, monkeypatch, first_accept):
@@ -280,7 +280,7 @@ def test_catalog_search_name_is_sent_to_the_online_check(client, sent, monkeypat
             return {"items": []}
 
     monkeypatch.setattr(cm, "get_llm", lambda: Spy())
-    kettle = next(i for i in client.get("/catalog").json() if i["name"] == "Electric kettle")
+    kettle = next(i for i in client.get("/catalog").json() if i["name"] == "Electric kettle (1.7 L)")
     assert kettle["search_name"] is None
     r = client.patch(f"/catalog/{kettle['id']}", json={"search_name": "Prestige PKOSS 1.5L kettle"})
     assert r.json()["search_name"] == "Prestige PKOSS 1.5L kettle"

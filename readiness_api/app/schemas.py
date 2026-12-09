@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -271,12 +271,48 @@ class PurchaseLineOut(ORM):
     note: Optional[str]
     buy_url: Optional[str] = None
     buy_store: Optional[str] = None
+    flags: Optional[list[str]] = Field(None, description="Warnings: price_high, no_online_price, out_of_stock, duplicate, not_on_checklist")
 
 
 class TrackingEventOut(ORM):
     status: str
     actor: str
     note: Optional[str]
+    at: datetime
+
+
+class ShipmentLineOut(ORM):
+    id: int
+    line_id: int
+    name: str
+    qty: float
+    received_qty: Optional[float] = None
+    note: Optional[str] = None
+
+
+class ShipmentOut(ORM):
+    id: int
+    request_id: int
+    carrier: Optional[str] = None
+    tracking_number: Optional[str] = None
+    tracking_url: Optional[str] = None
+    status: str = Field(description="pending | dispatched | delivered | exception")
+    tracking_status: Optional[str] = None
+    eta: Optional[str] = None
+    delivered_at: Optional[datetime] = None
+    checked_at: Optional[datetime] = None
+    note: Optional[str] = None
+    items: list[ShipmentLineOut] = Field(default_factory=list)
+
+
+class ApprovalRecordOut(ORM):
+    id: int
+    step: str = Field(description="plan | quote | admin | order")
+    decision: str = Field(description="approved | rejected | escalated | cancelled")
+    by: str
+    reason: Optional[str] = None
+    amount: Optional[float] = None
+    currency: Optional[str] = None
     at: datetime
 
 
@@ -314,6 +350,11 @@ class PurchaseRequestOut(ORM):
     vendor_note: Optional[str]
     notes: Optional[str]
     vendor_link: Optional[str] = None
+    requires_admin: bool = Field(False, description="Above the admin limit: only an admin can approve")
+    rejection_reason: Optional[str] = None
+    gap_report: Optional[dict] = Field(None, description="Last gap check: missing, duplicates, not_on_checklist, flags")
+    shipments: list[ShipmentOut] = Field(default_factory=list)
+    approvals: list[ApprovalRecordOut] = Field(default_factory=list)
     lines: list[PurchaseLineOut]
     events: list[TrackingEventOut]
     created_at: datetime
@@ -406,3 +447,66 @@ class ReadinessOut(BaseModel):
     purchase_requests_by_status: dict[str, int]
     estimate_outstanding: float
     currency: str
+
+
+# ---------------------------------------------------------------- shipments and onboarding
+
+class ShipmentItemIn(BaseModel):
+    line_id: int
+    qty: float = Field(gt=0)
+
+
+class ShipmentIn(BaseModel):
+    tracking_number: Optional[str] = Field(None, max_length=100)
+    carrier: Optional[str] = Field(None, max_length=100)
+    tracking_url: Optional[str] = Field(None, max_length=500)
+    items: Optional[list[ShipmentItemIn]] = Field(None, description="Items in this package; leave out for everything not yet shipped")
+    note: Optional[str] = Field(None, max_length=300)
+
+
+class ReceiveItemIn(BaseModel):
+    line_id: int
+    received_qty: float = Field(ge=0)
+    note: Optional[str] = Field(None, max_length=300)
+
+
+class ReceiveIn(BaseModel):
+    items: list[ReceiveItemIn] = Field(min_length=1, description="What you counted when you opened the package")
+
+
+class OnboardingStepOut(BaseModel):
+    key: str
+    title: str
+    position: int
+    owner: Optional[str] = None
+    status: str
+    due_date: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    completed_by: Optional[str] = None
+    notes: Optional[str] = None
+    overdue: bool = False
+
+
+class OnboardingOut(BaseModel):
+    property_id: int
+    started: bool
+    steps: list[OnboardingStepOut]
+    done: int
+    total: int
+    percent: int
+    next_step: Optional[dict] = None
+    overdue: list[str] = Field(default_factory=list)
+    blocked: list[str] = Field(default_factory=list)
+    live: bool = False
+
+
+class OnboardingStartIn(BaseModel):
+    start: Optional[datetime] = Field(None, description="Agreement date; due dates count from here (default: now)")
+    owners: Optional[dict[str, str]] = Field(None, description="Optional {step key: owner name}")
+
+
+class OnboardingUpdateIn(BaseModel):
+    status: Optional[Literal["todo", "in_progress", "blocked", "done", "skipped"]] = None
+    owner: Optional[str] = Field(None, max_length=100)
+    due_date: Optional[datetime] = None
+    notes: Optional[str] = Field(None, max_length=2000)

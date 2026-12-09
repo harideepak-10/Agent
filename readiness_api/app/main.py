@@ -21,7 +21,7 @@ from .config import settings
 from .db import SessionLocal, engine, get_db
 from .llm import get_llm
 from .models import StoredFile
-from .routers import (accounts, catalog, findings, inspections, notifications, order_docs, owner_portal, properties,
+from .routers import (accounts, catalog, findings, inspections, notifications, onboarding, order_docs, owner_portal, properties,
                       purchasing, reports, system, vendor_portal, vendors)
 
 logging.basicConfig(level=logging.INFO)
@@ -108,7 +108,7 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins, allow
 
 for r in (accounts.router, properties.router, catalog.router, inspections.router, findings.router, vendors.router,
           purchasing.router, purchasing.webhooks, vendor_portal.router, system.router, notifications.router,
-          owner_portal.router, reports.router, order_docs.router):
+          owner_portal.router, reports.router, order_docs.router, onboarding.router):
     app.include_router(r)
 
 @app.get("/media/{key:path}", include_in_schema=False)

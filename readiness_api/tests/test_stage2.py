@@ -16,10 +16,10 @@ def _ordered(client, vendor_email="shop@example.com"):
     """A property with one approved request out with a vendor. Returns (property id, request, vendor token)."""
     pid = client.post("/properties", json=VILLA).json()["id"]
     client.post("/vendors", json={"name": "Goa Home Supplies", "email": vendor_email, "channel": "email",
-                                  "categories": ["*"], "cities": ["goa"]})
+                                  "categories": ["*"], "cities": ["toronto"]})
     cl = checklist(client, pid)
     insp = client.post(f"/properties/{pid}/inspections",
-                       json={"inspector_name": "Anu", "items": full_inspection(cl, co_detector=(0, 0))}).json()
+                       json={"inspector_name": "Anu", "items": full_inspection(cl, kettle=(0, 0))}).json()
     client.post(f"/inspections/{insp['id']}/submit")
     pr = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
     pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={}).json()
@@ -84,7 +84,7 @@ def test_reminders(client, sent, monkeypatch):
     # a second plan that nobody approves
     other = client.post("/properties", json={**VILLA, "code": "GOA-0200", "name": "Palm Villa"}).json()["id"]
     insp = client.post(f"/properties/{other}/inspections", json={"inspector_name": "Anu",
-                       "items": full_inspection(checklist(client, other), co_detector=(0, 0))}).json()
+                       "items": full_inspection(checklist(client, other), kettle=(0, 0))}).json()
     client.post(f"/inspections/{insp['id']}/submit")
     waiting = client.get("/purchase-requests", params={"property_id": other}).json()[0]
     _shift(PurchaseRequest, waiting["id"], created_at=datetime.now(timezone.utc) - timedelta(days=2))

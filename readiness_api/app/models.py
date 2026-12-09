@@ -418,6 +418,10 @@ class ShipmentLine(Base):
     shipment: Mapped[Shipment] = relationship(back_populates="items")
     line: Mapped[PurchaseLine] = relationship()
 
+    @property
+    def name(self) -> str:
+        return self.line.name if self.line is not None else ""
+
 
 class ApprovalRecord(Base):
     """Who decided what on a purchase request, and why. Kept forever; never edited."""

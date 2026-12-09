@@ -128,7 +128,9 @@ def analyse(db: Session, inspection: Inspection, llm: Optional[LLMClient]) -> tu
         {cid for cid, it in reported.items() if it.not_applicable}
         | {cid for cid in excluded if cid not in reported})
 
-    by_name = {c.name.strip().lower(): c for c in db.scalars(select(CatalogItem).where(CatalogItem.active.is_(True)))}
+    catalog = list(db.scalars(select(CatalogItem).where(CatalogItem.active.is_(True))))
+    by_name = {c.name.strip().lower(): c for c in catalog}
+    by_type = {c.item_type.strip().lower(): c for c in catalog if c.item_type}      # any "kettle" counts as the kettle
     for it in inspection.items:
         if it.catalog_item_id or it.not_applicable:
             continue
@@ -138,7 +140,8 @@ def analyse(db: Session, inspection: Inspection, llm: Optional[LLMClient]) -> tu
             qty, reason = it.needed_qty or max(it.damaged_qty, 1), FindingReason.damaged
         else:
             continue
-        match = by_name.get((it.name or "").strip().lower())     # typed a catalog product: use its price
+        typed = (it.name or "").strip().lower()
+        match = by_name.get(typed) or by_type.get(typed)         # typed a catalog product: use its price
         findings.append(Finding(
             property_id=prop.id, inspection_id=inspection.id, name=it.name,
             category=(match.category if match and (it.category or "General") == "General" else it.category) or "General",

@@ -40,8 +40,10 @@ from sqlalchemy.orm import Session
 
 from ..channels import ChannelError, send_email, send_whatsapp
 from ..config import settings
+from ..marketplaces import currency_for
 from ..models import (
-    Channel, Finding, FindingStatus, PRStatus, Property, PurchaseLine, PurchaseRequest, TrackingEvent, Vendor,
+    ApprovalRecord, Channel, Finding, FindingStatus, PRStatus, Property, PurchaseLine, PurchaseRequest, TrackingEvent,
+    Vendor,
 )
 from ..stores import STATUS_MAP, StoreError, get_store
 from . import notify
@@ -60,6 +62,49 @@ def _now() -> datetime:
 def event(pr: PurchaseRequest, status: str, actor: str, note: Optional[str] = None) -> None:
     pr.events.append(TrackingEvent(status=status, actor=actor, note=note, at=_now()))
     notify.on_event(pr, status, actor, note)
+
+
+# ---------------------------------------------------------------- approval rules
+
+def record(pr: PurchaseRequest, step: str, decision: str, by: str, reason: Optional[str] = None,
+           amount: Optional[float] = None) -> None:
+    """Add a line to the order's permanent approval history."""
+    pr.approvals.append(ApprovalRecord(step=step, decision=decision, by=by, reason=reason, amount=amount,
+                                       currency=pr.currency, at=_now()))
+
+
+def needs_admin(total: Optional[float]) -> bool:
+    """True when a plan this big can only be approved by an admin (APPROVAL_ADMIN_ABOVE; 0 = never)."""
+    return settings.approval_admin_above > 0 and (total or 0) > settings.approval_admin_above
+
+
+def currency_for_property(prop: Property) -> str:
+    """The currency of the property's country (the home currency unless the country is in SUPPORTED_COUNTRIES)."""
+    from .order_doc import region_code
+    code = region_code(prop)
+    return settings.currency if code == settings.market_country else currency_for(code, settings.market_country)
+
+
+def _admin_gate(pr: PurchaseRequest, role: Optional[str], total: Optional[float]) -> bool:
+    """Stop a manager approving a plan above the admin limit. Returns True when admin-level approval applies.
+    role=None (internal callers) is not checked; the API always passes the signed-in user's role."""
+    admin_level = bool(pr.requires_admin) or needs_admin(total)
+    if admin_level and role is not None and role != "admin":
+        raise ProcurementError(
+            f"{pr.number} is {total or 0:g} {pr.currency}, above the {settings.approval_admin_above:g} limit: "
+            "an admin has to approve it")
+    return admin_level
+
+
+def _check_gaps(db: Session, prs: list[PurchaseRequest]) -> None:
+    """Run the gap check on a freshly drafted plan so the report is there when the team opens it."""
+    if not prs:
+        return
+    try:
+        from .order_doc import check_plan
+        check_plan(db, prs[0])
+    except Exception as e:             # a checker problem must never stop a plan being drafted
+        log.warning("gap check failed for %s: %s", prs[0].number, e)
 
 
 def vendor_link(pr: PurchaseRequest) -> str:
@@ -116,7 +161,7 @@ def create_request(db: Session, prop: Property, vendor: Vendor, findings: list[F
         raise ProcurementError(f"Findings {bad} are not open findings of this property")
     pr = PurchaseRequest(
         number=_next_number(db), property=prop, vendor=vendor, channel=vendor.channel,
-        status=PRStatus.pending_approval, currency=settings.currency, requested_by=requested_by,
+        status=PRStatus.pending_approval, currency=currency_for_property(prop), requested_by=requested_by,
         needed_by=needed_by, notes=notes, group_id=group_id or uuid.uuid4().hex, buy_online=buy_online,
     )
     for f in findings:
@@ -128,9 +173,13 @@ def create_request(db: Session, prop: Property, vendor: Vendor, findings: list[F
         ))
         f.status = FindingStatus.requested
     pr.estimate_total = round(sum(l.qty * l.unit_price_estimate for l in pr.lines), 2)
+    pr.requires_admin = needs_admin(pr.estimate_total)
     event(pr, PRStatus.pending_approval.value, requested_by,
           f"{len(pr.lines)} item(s) " + ("to check online" if buy_online else f"for {vendor.name}")
           + f", catalog price {pr.estimate_total:g} {pr.currency}")
+    if pr.requires_admin:
+        event(pr, "needs_admin", "system",
+              f"{pr.estimate_total:g} {pr.currency} is above the {settings.approval_admin_above:g} limit: an admin has to approve")
     db.add(pr)
     db.flush()
     return pr
@@ -143,7 +192,7 @@ def online_vendor(db: Session) -> Vendor:
     """The stand-in 'vendor' for online purchases. Hidden from the vendor list and never asked for quotes."""
     v = db.scalar(select(Vendor).where(Vendor.notes == ONLINE_MARK))
     if not v:
-        v = Vendor(name="Online (Amazon / Flipkart)", channel=Channel.online_store, active=False,
+        v = Vendor(name="Online stores", channel=Channel.online_store, active=False,
                    categories=["*"], cities=[], priority=999, notes=ONLINE_MARK)
         db.add(v)
         db.flush()
@@ -184,6 +233,13 @@ CLOSED = (PRStatus.cancelled, PRStatus.rejected)
 
 
 def auto_requests(db: Session, prop: Property, requested_by: str = "agent") -> tuple[list[PurchaseRequest], list[Finding]]:
+    """Draft the buying plan, then check it against the checklist (missing, doubled, off-list items)."""
+    created, no_price = _draft_requests(db, prop, requested_by)
+    _check_gaps(db, created)
+    return created, no_price
+
+
+def _draft_requests(db: Session, prop: Property, requested_by: str = "agent") -> tuple[list[PurchaseRequest], list[Finding]]:
     """Draft the buying plan for the property's open findings: every vendor in the city gets the
     same list at catalog prices; online prices are checked when the team approves."""
     open_findings = list(db.scalars(select(Finding).where(Finding.property_id == prop.id,
@@ -288,15 +344,31 @@ def place_online(pr: PurchaseRequest) -> None:
     event(pr, PRStatus.confirmed.value, "store", f"Order placed online: {pr.external_order_id}")
 
 
-def approve(db: Session, pr: PurchaseRequest, approved_by: str) -> PurchaseRequest:
+def approve(db: Session, pr: PurchaseRequest, approved_by: str, role: Optional[str] = None) -> PurchaseRequest:
     """Approve the buying plan: check online prices, buy online what's at or below the catalog
-    price, and send the rest to every vendor at the catalog price."""
+    price, and send the rest to every vendor at the catalog price.
+
+    A plan above APPROVAL_ADMIN_ABOVE needs an admin (role="admin"). The gap check runs first; with
+    BLOCK_APPROVAL_ON_GAPS on, missing checklist items stop the approval. Every approval is logged."""
     if pr.status == PRStatus.quote_review:      # vendor accepted: the team confirms the order
         if is_best_price(pr):
-            return decide(db, pr, approved_by, {})
+            return decide(db, pr, approved_by, {}, role)
+        total = pr.quoted_total or pr.estimate_total
+        level = _admin_gate(pr, role, total)
+        record(pr, "admin" if level else "quote", "approved", approved_by, amount=total)
         return confirm_order(pr, approved_by)
     if pr.status != PRStatus.pending_approval:
         raise ProcurementError(f"{pr.number} is {pr.status.value}; only pending requests can be approved")
+    level = _admin_gate(pr, role, pr.estimate_total)
+    try:
+        from .order_doc import blocking_reason, check_plan
+        blocked = blocking_reason(check_plan(db, pr))
+    except Exception as e:                      # a checker problem must never stop an approval
+        log.warning("gap check failed for %s: %s", pr.number, e)
+        blocked = None
+    if blocked:
+        raise ProcurementError(blocked)
+    record(pr, "admin" if level else "plan", "approved", approved_by, amount=pr.estimate_total)
     members = [m for m in group_members(db, pr) if m.status == PRStatus.pending_approval]
     if any(is_best_price(m) for m in members):
         return _approve_best_price(db, pr, members, approved_by)
@@ -310,7 +382,7 @@ def approve(db: Session, pr: PurchaseRequest, approved_by: str) -> PurchaseReque
         online_member = PurchaseRequest(
             number=_next_number(db), property=lead.property, vendor=online_vendor(db), channel=Channel.online_store,
             status=PRStatus.pending_approval, currency=lead.currency, requested_by="agent",
-            needed_by=lead.needed_by, group_id=lead.group_id, buy_online=True)
+            needed_by=lead.needed_by, group_id=lead.group_id, buy_online=True, requires_admin=lead.requires_admin)
         for l in lead.lines:
             if line_key(l) in matches:
                 online_member.lines.append(PurchaseLine(
@@ -444,15 +516,20 @@ def _online_request(db: Session, lead: PurchaseRequest, picks: list[tuple["Purch
     return o
 
 
-def decide(db: Session, pr: PurchaseRequest, by: str, choices: Optional[dict] = None) -> PurchaseRequest:
+def decide(db: Session, pr: PurchaseRequest, by: str, choices: Optional[dict] = None,
+           role: Optional[str] = None) -> PurchaseRequest:
     """Best price: give each item to the chosen (default: recommended) supplier and close the rest.
-    choices: {item_key: "online" | <request id> | "none"} to override the recommendation."""
+    choices: {item_key: "online" | <request id> | "none"} to override the recommendation.
+    Above APPROVAL_ADMIN_ABOVE only an admin can decide; the decision is logged."""
     from .compare import options
     members = group_members(db, pr)
     vendor_members = [m for m in members if not m.buy_online]
     if not any(m.status in (PRStatus.sent, PRStatus.approved, PRStatus.quote_review) for m in vendor_members) \
             or not any(is_best_price(m) for m in vendor_members):
         raise ProcurementError("This buying plan has already been decided")
+    total = max([m.quoted_total or 0 for m in vendor_members] + [pr.estimate_total or 0])
+    level = _admin_gate(pr, role, total)
+    record(pr, "admin" if level else "quote", "approved", by, amount=total)
     opts = options(db, members)
     choices = {str(k): str(v) for k, v in (choices or {}).items()}
     pick: dict[str, str] = {}
@@ -575,14 +652,20 @@ def reject(pr: PurchaseRequest, by: str, reason: Optional[str]) -> PurchaseReque
     """Rejecting a draft rejects the whole plan (every vendor's copy)."""
     if pr.status not in (PRStatus.pending_approval, PRStatus.quote_review):
         raise ProcurementError(f"{pr.number} is {pr.status.value}; it can't be rejected now")
+    if settings.require_reject_reason and not (reason or "").strip():
+        raise ProcurementError("Say why you're rejecting it")
     from sqlalchemy.orm import object_session
     db = object_session(pr)
+    step = "quote" if pr.status == PRStatus.quote_review else "plan"
+    record(pr, step, "rejected", by, reason, pr.quoted_total or pr.estimate_total)
+    pr.rejection_reason = (reason or "").strip() or None
     if pr.status == PRStatus.quote_review and db is not None:
         return decline_acceptance(db, pr, by, reason)
     targets = [m for m in group_members(db, pr) if m.status == PRStatus.pending_approval] \
         if db is not None and pr.status == PRStatus.pending_approval else [pr]
     for m in targets:
         m.status = PRStatus.rejected
+        m.rejection_reason = (reason or "").strip() or None
         event(m, PRStatus.rejected.value, f"team:{by}", reason)
     for m in targets:
         _reopen_unless_covered(m)
@@ -596,6 +679,7 @@ def cancel(pr: PurchaseRequest, by: str, reason: Optional[str]) -> PurchaseReque
     pr.status = PRStatus.cancelled
     _reopen_unless_covered(pr)
     event(pr, PRStatus.cancelled.value, by, reason)
+    record(pr, "order", "cancelled", by.removeprefix("team:"), reason, pr.quoted_total or pr.estimate_total)
     if was_out and pr.channel != Channel.online_store and not pr.buy_online:
         try:
             send_email(pr.vendor.email or "", f"Cancelled: {pr.number}",
