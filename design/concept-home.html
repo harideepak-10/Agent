@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Concept · Property Readiness Home</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;1,300;1,400&family=Jost:wght@300;400;500&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --dark:#0E0C0A; --dark2:#161310; --dark3:#1E1A16; --cream:#F5F0E8; --muted:#A39B90; --faint:#6F685F;
+    --gold:#C9A96E; --gold2:#E8C98A; --line:rgba(201,169,110,.15); --line2:rgba(201,169,110,.3);
+    --green:#9CCBA8; --blue:#A9BCE6; --red:#E8968B;
+    --display:"Cormorant Garamond",Georgia,serif; --body:"Jost","Segoe UI",system-ui,sans-serif;
+    --ease:cubic-bezier(.22,.61,.36,1);
+    --img-hero:url("https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?w=2000&q=80");
+    --img-band:url("https://images.unsplash.com/photo-1618221195710-dd6b41faaea6?w=2000&q=80");
+  }
+  * { box-sizing:border-box; }
+  html { scroll-behavior:smooth; }
+  body { margin:0; background:var(--dark); color:var(--cream); font:300 16px/1.65 var(--body); -webkit-font-smoothing:antialiased; overflow-x:hidden; }
+  a { color:inherit; text-decoration:none; }
+  h1,h2,h3 { font-family:var(--display); font-weight:300; margin:0; color:#fff; letter-spacing:-.01em; line-height:1.08; }
+  em { font-style:italic; color:var(--gold); }
+  .eyebrow { display:flex; align-items:center; gap:14px; font-size:.68rem; letter-spacing:.28em; text-transform:uppercase; color:var(--gold); margin-bottom:22px; }
+  .eyebrow::before { content:""; width:40px; height:1px; background:var(--gold); }
+  .btn { display:inline-block; font:500 .7rem var(--body); letter-spacing:.2em; text-transform:uppercase; padding:16px 34px; background:var(--gold); color:var(--dark); transition:background .3s var(--ease); }
+  .btn:hover { background:var(--gold2); }
+  .btn.line { background:transparent; color:#fff; border:1px solid rgba(255,255,255,.35); }
+  .btn.line:hover { border-color:var(--gold); color:var(--gold2); }
+  .wrap { max-width:1280px; margin:0 auto; padding:0 64px; }
+
+  /* ---------- nav: transparent on hero, solid once you scroll ---------- */
+  nav { position:fixed; inset:0 0 auto; z-index:50; display:flex; align-items:center; gap:44px; padding:28px 64px; transition:background .4s var(--ease), padding .4s var(--ease), border-color .4s; border-bottom:1px solid transparent; }
+  nav.solid { background:rgba(14,12,10,.9); backdrop-filter:blur(14px); padding:16px 64px; border-color:var(--line); }
+  .brand { font:300 1.4rem var(--display); letter-spacing:.24em; text-transform:uppercase; color:#fff; white-space:nowrap; }
+  .brand b { font-weight:300; color:var(--gold); }
+  nav ul { display:flex; gap:34px; list-style:none; margin:0; padding:0; flex:1; }
+  nav ul a { position:relative; font-size:.68rem; letter-spacing:.22em; text-transform:uppercase; color:rgba(255,255,255,.65); padding:6px 0; transition:color .3s; }
+  nav ul a::after { content:""; position:absolute; left:0; bottom:0; width:0; height:1px; background:var(--gold); transition:width .35s var(--ease); }
+  nav ul a:hover, nav ul a.on { color:#fff; } nav ul a:hover::after, nav ul a.on::after { width:100%; }
+  .me { display:flex; align-items:center; gap:12px; font-size:.82rem; color:var(--muted); }
+  .me i { width:36px; height:36px; border-radius:50%; border:1px solid var(--gold); color:var(--gold); display:grid; place-items:center; font:400 1rem var(--display); font-style:normal; }
+
+  /* ---------- 1. hero: full-screen photo, slow zoom, parallax ---------- */
+  .hero { position:relative; min-height:100vh; padding-top:150px; overflow:hidden; display:flex; align-items:flex-end; }
+  .hero .bg { position:absolute; inset:-8% 0 0; background:var(--img-hero) center/cover, linear-gradient(135deg,#2a2219,#0e0c0a); animation:kenburns 22s var(--ease) forwards; will-change:transform; }
+  @keyframes kenburns { from { transform:scale(1.12); } to { transform:scale(1); } }
+  .hero::after { content:""; position:absolute; inset:0; background:linear-gradient(180deg, rgba(14,12,10,.7) 0%, rgba(14,12,10,.45) 40%, rgba(14,12,10,.9) 80%, var(--dark) 100%); }
+  .hero .wrap { position:relative; z-index:1; width:100%; padding-bottom:64px; }
+  .hero h1 { font-size:clamp(3rem, 7.4vw, 7rem); max-width:12ch; }
+  .hero p { max-width:46ch; color:rgba(255,255,255,.72); margin:24px 0 36px; font-size:1.05rem; }
+  .hero .cta { display:flex; gap:14px; flex-wrap:wrap; }
+  .hero-stats { display:grid; grid-template-columns:repeat(4,1fr); margin-top:64px; border-top:1px solid var(--line2); }
+  .hero-stats div { padding:22px 0 0; }
+  .hero-stats b { display:block; font:300 3.2rem/1 var(--display); color:#fff; }
+  .hero-stats span { font-size:.64rem; letter-spacing:.22em; text-transform:uppercase; color:var(--muted); }
+  .scroll-cue { position:absolute; right:64px; bottom:64px; z-index:1; writing-mode:vertical-rl; font-size:.62rem; letter-spacing:.3em; text-transform:uppercase; color:var(--muted); display:flex; align-items:center; gap:14px; }
+  .scroll-cue::after { content:""; width:1px; height:70px; background:linear-gradient(var(--gold),transparent); animation:cue 2s ease-in-out infinite; }
+  @keyframes cue { 0%,100% { transform:scaleY(.4); transform-origin:top; } 50% { transform:scaleY(1); transform-origin:top; } }
+
+  section { padding:130px 0; }
+  .head { display:flex; justify-content:space-between; align-items:flex-end; gap:30px; margin-bottom:56px; flex-wrap:wrap; }
+  .head h2 { font-size:clamp(2.4rem,4.4vw,4rem); max-width:16ch; }
+  .head p { color:var(--muted); max-width:38ch; margin:0; }
+  .bignum { font:300 9rem/0.8 var(--display); color:transparent; -webkit-text-stroke:1px var(--line2); position:absolute; right:64px; top:90px; pointer-events:none; }
+
+  /* ---------- 2. needs your attention: horizontal scroll strip ---------- */
+  #attention { position:relative; background:var(--dark); }
+  .strip { display:flex; gap:24px; overflow-x:auto; scroll-snap-type:x mandatory; padding:0 64px 24px; margin:0 calc(50% - 50vw); padding-left:max(64px, calc(50vw - 576px)); scrollbar-width:none; }
+  .strip::-webkit-scrollbar { display:none; }
+  .task { flex:0 0 360px; scroll-snap-align:start; background:var(--dark2); border:1px solid var(--line); padding:34px; transition:border-color .4s var(--ease), transform .4s var(--ease); }
+  .task:hover { border-color:var(--gold); transform:translateY(-6px); }
+  .task .tag { font-size:.6rem; letter-spacing:.2em; text-transform:uppercase; color:var(--gold); }
+  .task h3 { font-size:1.75rem; margin:16px 0 8px; }
+  .task p { color:var(--muted); font-size:.92rem; margin:0 0 26px; }
+  .task .amt { font:300 2.2rem var(--display); color:var(--gold2); display:block; margin-bottom:22px; }
+  .task a { font-size:.66rem; letter-spacing:.2em; text-transform:uppercase; color:#fff; border-bottom:1px solid var(--gold); padding-bottom:4px; }
+
+  /* ---------- 3. properties: image gallery, mixed sizes ---------- */
+  #properties { background:var(--dark2); position:relative; }
+  .gallery { display:grid; grid-template-columns:repeat(12,1fr); grid-auto-rows:120px; gap:22px; }
+  .prop { position:relative; overflow:hidden; display:block; background:var(--dark3); }
+  .prop:nth-child(1) { grid-column:span 7; grid-row:span 5; }
+  .prop:nth-child(2) { grid-column:span 5; grid-row:span 3; }
+  .prop:nth-child(3) { grid-column:span 5; grid-row:span 2; }
+  .prop:nth-child(4) { grid-column:span 4; grid-row:span 3; }
+  .prop:nth-child(5) { grid-column:span 4; grid-row:span 3; }
+  .prop:nth-child(6) { grid-column:span 4; grid-row:span 3; }
+  .prop img { width:100%; height:100%; object-fit:cover; transition:transform 1.2s var(--ease), filter .6s; filter:brightness(.78) saturate(.9); }
+  .prop:hover img { transform:scale(1.07); filter:brightness(.6); }
+  .prop::after { content:""; position:absolute; inset:0; background:linear-gradient(180deg,transparent 40%,rgba(14,12,10,.92)); }
+  .prop .info { position:absolute; left:28px; right:28px; bottom:26px; z-index:1; }
+  .prop .city { font-size:.62rem; letter-spacing:.22em; text-transform:uppercase; color:var(--gold); }
+  .prop h3 { font-size:2rem; margin:6px 0 14px; }
+  .prop:nth-child(1) h3 { font-size:3rem; }
+  .prog { height:1px; background:rgba(255,255,255,.2); position:relative; }
+  .prog span { position:absolute; left:0; top:-1px; height:3px; background:var(--gold); }
+  .prop .meta { display:flex; justify-content:space-between; margin-top:10px; font-size:.68rem; letter-spacing:.14em; text-transform:uppercase; color:rgba(255,255,255,.7); }
+  .prop .more { position:absolute; top:24px; right:24px; z-index:1; width:44px; height:44px; border:1px solid rgba(255,255,255,.4); border-radius:50%; display:grid; place-items:center; color:#fff; opacity:0; transform:scale(.8); transition:.4s var(--ease); }
+  .prop:hover .more { opacity:1; transform:none; }
+
+  /* ---------- 4. parallax band ---------- */
+  .band { position:relative; height:78vh; min-height:480px; display:grid; place-items:center; text-align:center; overflow:hidden; }
+  .band .bg { position:absolute; inset:-20% 0; background:var(--img-band) center/cover, linear-gradient(135deg,#3a2f22,#0e0c0a); will-change:transform; }
+  .band::after { content:""; position:absolute; inset:0; background:rgba(14,12,10,.62); }
+  .band .txt { position:relative; z-index:1; padding:0 24px; }
+  .band h2 { font-size:clamp(2.4rem,5.4vw,5.2rem); max-width:18ch; margin:0 auto; }
+  .band p { color:rgba(255,255,255,.7); margin-top:22px; letter-spacing:.2em; text-transform:uppercase; font-size:.7rem; }
+
+  /* ---------- 5. the journey: numbered process ---------- */
+  #journey { background:var(--dark); }
+  .steps { display:grid; grid-template-columns:repeat(6,1fr); border-top:1px solid var(--line2); }
+  .step { padding:34px 22px 10px 0; position:relative; }
+  .step::before { content:""; position:absolute; top:-5px; left:0; width:9px; height:9px; border-radius:50%; background:var(--dark); border:1px solid var(--gold); }
+  .step.done::before { background:var(--gold); }
+  .step small { font:300 3.4rem/1 var(--display); color:var(--line2); display:block; margin-bottom:16px; transition:color .4s; }
+  .step:hover small { color:var(--gold); }
+  .step h3 { font-size:1.45rem; margin-bottom:8px; }
+  .step p { color:var(--muted); font-size:.86rem; margin:0 0 16px; }
+  .step b { font:300 2.2rem var(--display); color:var(--gold2); }
+  .step b span { font:400 .62rem var(--body); letter-spacing:.18em; text-transform:uppercase; color:var(--muted); margin-left:8px; }
+
+  /* ---------- 6. purchases in motion: split image + list ---------- */
+  #purchases { background:var(--dark2); }
+  .split { display:grid; grid-template-columns:1fr 1.1fr; gap:80px; align-items:center; }
+  .split .pic { position:relative; aspect-ratio:4/5; overflow:hidden; }
+  .split .pic img { width:100%; height:100%; object-fit:cover; }
+  .split .pic::before { content:""; position:absolute; inset:24px -24px -24px 24px; border:1px solid var(--gold); z-index:-1; }
+  .split .pic-wrap { position:relative; z-index:0; }
+  .split .badge { position:absolute; left:-30px; bottom:40px; background:var(--gold); color:var(--dark); padding:26px 30px; z-index:2; }
+  .split .badge b { display:block; font:400 3rem/1 var(--display); }
+  .split .badge span { font-size:.62rem; letter-spacing:.2em; text-transform:uppercase; }
+  .orders { list-style:none; margin:40px 0 0; padding:0; }
+  .orders li { display:grid; grid-template-columns:1fr auto; gap:6px 20px; padding:24px 0; border-bottom:1px solid var(--line); transition:padding .4s var(--ease); }
+  .orders li:hover { padding-left:12px; }
+  .orders h3 { font-size:1.5rem; }
+  .orders .st { font-size:.6rem; letter-spacing:.18em; text-transform:uppercase; padding:5px 10px; border:1px solid var(--line2); color:var(--gold2); align-self:center; }
+  .orders .st.go { color:var(--blue); border-color:rgba(169,188,230,.3); }
+  .orders .st.ok { color:var(--green); border-color:rgba(156,203,168,.3); }
+  .orders p { grid-column:1/-1; margin:0; color:var(--muted); font-size:.88rem; }
+  .bar { grid-column:1/-1; display:grid; grid-template-columns:repeat(4,1fr); gap:4px; margin-top:8px; }
+  .bar i { height:2px; background:rgba(255,255,255,.12); } .bar i.on { background:var(--gold); }
+
+  footer { padding:90px 0 40px; border-top:1px solid var(--line); }
+  footer .wrap { display:flex; justify-content:space-between; align-items:flex-end; gap:30px; flex-wrap:wrap; }
+  footer h2 { font-size:clamp(2rem,4vw,3.4rem); max-width:18ch; }
+  footer small { display:block; margin-top:60px; color:var(--faint); font-size:.72rem; letter-spacing:.14em; }
+
+  /* ---------- scroll reveal ---------- */
+  .reveal { opacity:0; transform:translateY(40px); transition:opacity 1s var(--ease), transform 1s var(--ease); }
+  .reveal.in { opacity:1; transform:none; }
+  .reveal.d1 { transition-delay:.1s; } .reveal.d2 { transition-delay:.2s; } .reveal.d3 { transition-delay:.3s; } .reveal.d4 { transition-delay:.4s; } .reveal.d5 { transition-delay:.5s; }
+
+  /* concept label */
+  .concept { position:fixed; left:20px; bottom:20px; z-index:60; background:var(--gold); color:var(--dark); font:500 .62rem var(--body); letter-spacing:.2em; text-transform:uppercase; padding:8px 14px; }
+
+  @media (max-width:900px) {
+    .wrap, nav { padding-left:22px; padding-right:22px; } nav.solid { padding:14px 22px; }
+    nav ul, .me span { display:none; } .brand { font-size:1.05rem; letter-spacing:.16em; } .hero { padding-top:120px; } .hero h1 { font-size:2.8rem; }
+    .hero-stats { grid-template-columns:repeat(2,1fr); } .scroll-cue, .bignum { display:none; }
+    section { padding:84px 0; }
+    .strip { padding-left:22px; }
+    .gallery { grid-template-columns:1fr; grid-auto-rows:auto; } .prop { grid-column:auto !important; grid-row:auto !important; aspect-ratio:4/3; }
+    .steps { grid-template-columns:1fr 1fr; gap:0 18px; }
+    .split { grid-template-columns:1fr; gap:60px; } .split .badge { left:12px; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } .reveal { opacity:1; transform:none; } }
+</style>
+</head>
+<body>
+<div class="concept">Design concept · sample data</div>
+
+<nav id="nav">
+  <a class="brand" href="#top">Property <b>Readiness</b></a>
+  <ul>
+    <li><a class="on" href="#top">Home</a></li>
+    <li><a href="#properties">Properties</a></li>
+    <li><a href="#purchases">Purchases</a></li>
+    <li><a href="#journey">Vendors</a></li>
+    <li><a href="#journey">Catalog</a></li>
+  </ul>
+  <div class="me"><span>Deepak · Admin</span><i>D</i></div>
+</nav>
+
+<!-- 1 · HERO -->
+<header class="hero" id="top">
+  <div class="bg" data-parallax="0.35"></div>
+  <div class="wrap">
+    <div class="eyebrow reveal">Thursday, 4 December</div>
+    <h1 class="reveal d1">Good morning. <em>Three homes</em> are almost guest-ready.</h1>
+    <p class="reveal d2">Two orders need your approval and one delivery lands today in Goa. Everything else is on track.</p>
+    <div class="cta reveal d3"><a class="btn" href="#attention">Review approvals</a><a class="btn line" href="#properties">View properties</a></div>
+    <div class="hero-stats">
+      <div class="reveal d2"><b data-count="12">0</b><span>Properties</span></div>
+      <div class="reveal d3"><b data-count="4">0</b><span>Purchasing</span></div>
+      <div class="reveal d4"><b data-count="2">0</b><span>In transit</span></div>
+      <div class="reveal d5"><b data-count="6">0</b><span>Guest-ready</span></div>
+    </div>
+  </div>
+  <div class="scroll-cue">Scroll</div>
+</header>
+
+<!-- 2 · NEEDS ATTENTION (horizontal scroll) -->
+<section id="attention">
+  <div class="bignum">01</div>
+  <div class="wrap">
+    <div class="head">
+      <div><div class="eyebrow reveal">01 — Needs your attention</div><h2 class="reveal d1">Decisions <em>waiting</em> on you</h2></div>
+      <p class="reveal d2">Swipe through. Each card is one thing only you can do today.</p>
+    </div>
+    <div class="strip">
+      <article class="task reveal"><span class="tag">Approval · Seaview Villa</span><h3>Coastal Furnishings</h3><p>4 items · bedsheets, towels, kettle</p><span class="amt">₹11,887</span><a href="#">Approve order</a></article>
+      <article class="task reveal d1"><span class="tag">Quote review · Lake House</span><h3>3 vendors replied</h3><p>Best price is 8% under Amazon</p><span class="amt">₹42,300</span><a href="#">Compare prices</a></article>
+      <article class="task reveal d2"><span class="tag">Delivery today · Hill Cottage</span><h3>Blue Dart · arriving</h3><p>Tracking BD48213 · out for delivery</p><span class="amt">2 boxes</span><a href="#">Track parcel</a></article>
+      <article class="task reveal d3"><span class="tag">Inspection due · Indiranagar Loft</span><h3>Assign an inspector</h3><p>Last checked 42 days ago</p><span class="amt">Overdue</span><a href="#">Schedule</a></article>
+    </div>
+  </div>
+</section>
+
+<!-- 3 · PROPERTIES GALLERY -->
+<section id="properties">
+  <div class="bignum">02</div>
+  <div class="wrap">
+    <div class="head">
+      <div><div class="eyebrow reveal">02 — Portfolio</div><h2 class="reveal d1">Every property, <em>at a glance</em></h2></div>
+      <a class="btn line reveal d2" href="#">All 12 properties</a>
+    </div>
+    <div class="gallery">
+      <a class="prop reveal" href="#"><img src="https://images.unsplash.com/photo-1600585154340-be6161a56a0c?w=1400&q=80" alt=""><span class="more">→</span>
+        <div class="info"><span class="city">Candolim, Goa · 3 BHK</span><h3>Seaview Villa</h3><div class="prog"><span style="width:62%"></span></div><div class="meta"><span>In transit</span><span>Step 4 of 6</span></div></div></a>
+      <a class="prop reveal d1" href="#"><img src="https://images.unsplash.com/photo-1505693416388-ac5ce068fe85?w=1000&q=80" alt=""><span class="more">→</span>
+        <div class="info"><span class="city">Bengaluru · 1 BHK</span><h3>Indiranagar Loft</h3><div class="prog"><span style="width:100%"></span></div><div class="meta"><span>Guest-ready</span><span>6 of 6</span></div></div></a>
+      <a class="prop reveal d2" href="#"><img src="https://images.unsplash.com/photo-1586023492125-27b2c045efd7?w=1000&q=80" alt=""><span class="more">→</span>
+        <div class="info"><span class="city">Ooty · 2 BHK</span><h3>Hill Cottage</h3><div class="prog"><span style="width:62%"></span></div><div class="meta"><span>In transit</span><span>4 of 6</span></div></div></a>
+      <a class="prop reveal" href="#"><img src="https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?w=1000&q=80" alt=""><span class="more">→</span>
+        <div class="info"><span class="city">Udaipur · 4 BHK</span><h3>Lake House</h3><div class="prog"><span style="width:30%"></span></div><div class="meta"><span>Gaps found</span><span>2 of 6</span></div></div></a>
+      <a class="prop reveal d1" href="#"><img src="https://images.unsplash.com/photo-1522708323590-d24dbb6b0267?w=1000&q=80" alt=""><span class="more">→</span>
+        <div class="info"><span class="city">Pune · 2 BHK</span><h3>Koregaon Suite</h3><div class="prog"><span style="width:46%"></span></div><div class="meta"><span>Purchasing</span><span>3 of 6</span></div></div></a>
+      <a class="prop reveal d2" href="#"><img src="https://images.unsplash.com/photo-1560448204-e02f11c3d0e2?w=1000&q=80" alt=""><span class="more">→</span>
+        <div class="info"><span class="city">Kochi · 3 BHK</span><h3>Backwater Home</h3><div class="prog"><span style="width:100%"></span></div><div class="meta"><span>Guest-ready</span><span>6 of 6</span></div></div></a>
+    </div>
+  </div>
+</section>
+
+<!-- 4 · PARALLAX BAND -->
+<div class="band">
+  <div class="bg" data-parallax="0.25"></div>
+  <div class="txt">
+    <div class="eyebrow reveal" style="justify-content:center">This month</div>
+    <h2 class="reveal d1">₹3.4 lakh spent, <em>₹41,000 saved</em> by comparing vendor prices.</h2>
+    <p class="reveal d2">38 items bought · 5 vendors · 2 online stores</p>
+  </div>
+</div>
+
+<!-- 5 · JOURNEY -->
+<section id="journey">
+  <div class="bignum">03</div>
+  <div class="wrap">
+    <div class="head">
+      <div><div class="eyebrow reveal">03 — The journey</div><h2 class="reveal d1">From inspection to <em>first guest</em></h2></div>
+      <p class="reveal d2">Where every property sits right now. Tap a step to see who's there.</p>
+    </div>
+    <div class="steps">
+      <div class="step done reveal"><small>01</small><h3>Inspect</h3><p>Inspector records what's in each room</p><b>1<span>property</span></b></div>
+      <div class="step done reveal d1"><small>02</small><h3>Find gaps</h3><p>AI works out what's missing</p><b>1<span>property</span></b></div>
+      <div class="step done reveal d2"><small>03</small><h3>Purchase</h3><p>Vendors quote, you approve</p><b>2<span>properties</span></b></div>
+      <div class="step reveal d3"><small>04</small><h3>In transit</h3><p>Couriers and vendor vans on the way</p><b>2<span>properties</span></b></div>
+      <div class="step reveal d4"><small>05</small><h3>Install</h3><p>Delivered, being set up on site</p><b>0<span>properties</span></b></div>
+      <div class="step reveal d5"><small>06</small><h3>Ready</h3><p>Open for guests</p><b>6<span>properties</span></b></div>
+    </div>
+  </div>
+</section>
+
+<!-- 6 · PURCHASES -->
+<section id="purchases">
+  <div class="wrap split">
+    <div class="pic-wrap reveal">
+      <div class="pic"><img src="https://images.unsplash.com/photo-1616486338812-3dadae4b4ace?w=1200&q=80" alt=""></div>
+      <div class="badge"><b>7</b><span>Orders moving</span></div>
+    </div>
+    <div>
+      <div class="eyebrow reveal">04 — Purchases in motion</div>
+      <h2 class="reveal d1" style="font-size:clamp(2.4rem,4vw,3.6rem)">Follow every order <em>to the door</em></h2>
+      <ul class="orders">
+        <li class="reveal"><h3>PR-0042 · Coastal Furnishings</h3><span class="st">Awaiting approval</span><p>Seaview Villa · 4 items · ₹11,887</p><div class="bar"><i class="on"></i><i></i><i></i><i></i></div></li>
+        <li class="reveal d1"><h3>PR-0039 · Amazon</h3><span class="st go">Dispatched</span><p>Hill Cottage · 6 items · arriving today</p><div class="bar"><i class="on"></i><i class="on"></i><i></i><i></i></div></li>
+        <li class="reveal d2"><h3>PR-0037 · HomeCraft Traders</h3><span class="st go">Dispatched</span><p>Seaview Villa · 2 items · ETA 6 Dec</p><div class="bar"><i class="on"></i><i class="on"></i><i></i><i></i></div></li>
+        <li class="reveal d3"><h3>PR-0031 · Flipkart</h3><span class="st ok">Delivered</span><p>Koregaon Suite · 9 items · install pending</p><div class="bar"><i class="on"></i><i class="on"></i><i class="on"></i><i></i></div></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <h2 class="reveal">Nothing is bought until <em>you approve it.</em></h2>
+    <a class="btn reveal d1" href="#top">Back to top</a>
+  </div>
+  <div class="wrap"><small>PROPERTY READINESS · DESIGN CONCEPT</small></div>
+</footer>
+
+<script>
+  // nav turns solid after the hero
+  const nav = document.getElementById("nav");
+  const onScroll = () => {
+    nav.classList.toggle("solid", scrollY > innerHeight * 0.6);
+    document.querySelectorAll("[data-parallax]").forEach((el) => {
+      const r = el.parentElement.getBoundingClientRect();
+      if (r.bottom > 0 && r.top < innerHeight) el.style.transform = `translate3d(0, ${-r.top * el.dataset.parallax}px, 0)`;
+    });
+  };
+  addEventListener("scroll", onScroll, { passive: true }); onScroll();
+
+  // fade-up on scroll + count-up numbers
+  const io = new IntersectionObserver((es) => es.forEach((e) => {
+    if (!e.isIntersecting) return;
+    e.target.classList.add("in"); io.unobserve(e.target);
+    const n = e.target.querySelector("[data-count]");
+    if (n) { const to = +n.dataset.count, t0 = performance.now();
+      const tick = (t) => { const k = Math.min(1, (t - t0) / 1400); n.textContent = Math.round(to * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(tick); };
+      requestAnimationFrame(tick); }
+  }), { threshold: 0.15 });
+  document.querySelectorAll(".reveal").forEach((el) => io.observe(el));
+  document.querySelectorAll(".hero-stats > div").forEach((el) => io.observe(el));
+</script>
+</body>
+</html>

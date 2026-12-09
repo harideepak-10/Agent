@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
+from .marketplaces import country_code, currency_for, sites_for
+
 try:
     from dotenv import load_dotenv
 
@@ -16,6 +18,10 @@ def _list(name: str) -> list[str]:
     return [v.strip() for v in os.getenv(name, "").split(",") if v.strip()]
 
 
+# The home market. Sets the default shops and currency; each property's own country overrides it where known.
+_COUNTRY = country_code(os.getenv("MARKET_COUNTRY", "CA"))
+
+
 @dataclass
 class Settings:
     # --- core ---
@@ -26,7 +32,7 @@ class Settings:
     # The team web app's address, for links in team emails. Defaults to the first ALLOWED_ORIGINS entry.
     app_url: str = (os.getenv("APP_URL") or next((o for o in _list("ALLOWED_ORIGINS") if o != "*"), "")).rstrip("/")
     upload_dir: str = os.getenv("UPLOAD_DIR", "./uploads")
-    currency: str = os.getenv("CURRENCY", "INR")
+    currency: str = os.getenv("CURRENCY") or currency_for(_COUNTRY)
     company_name: str = os.getenv("COMPANY_NAME", "Our team")
 
     # --- accounts ---
@@ -54,9 +60,12 @@ class Settings:
     # first_accept: the first vendor to accept an item at the catalog price gets it.
     pricing_mode: str = os.getenv("PRICING_MODE", "best_price").strip().lower()
     vendor_reply_hours: float = float(os.getenv("VENDOR_REPLY_HOURS", "24"))
-    # Courier tracking (Ekart, Delhivery, Blue Dart, …) for online purchases and vendor shipments.
+    # Courier tracking (any carrier AfterShip supports: Canada Post, UPS, FedEx, Royal Mail, Delhivery, …)
+    # for online purchases and vendor shipments.
     aftership_api_key: str = os.getenv("AFTERSHIP_API_KEY", "")
     aftership_base: str = os.getenv("AFTERSHIP_BASE", "https://api.aftership.com/tracking/2025-07").rstrip("/")
+    # Lets AfterShip push courier updates to POST /webhooks/tracking (header X-Webhook-Secret). Empty = off.
+    aftership_webhook_secret: str = os.getenv("AFTERSHIP_WEBHOOK_SECRET", "")
     tracking_refresh_minutes: int = int(os.getenv("TRACKING_REFRESH_MINUTES", "120"))
     # Free hosting (Render free plan) puts the API to sleep after 15 idle minutes. When this is above 0 the API
     # calls its own public /health this often so it stays awake. 0 = off (the default; local runs don't need it).
@@ -71,8 +80,28 @@ class Settings:
     notify_team_by_email: bool = os.getenv("NOTIFY_TEAM_BY_EMAIL", "true").lower() == "true"
     # Inspection photos the AI looks at (Anthropic only). 0 = notes only.
     ai_photo_limit: int = int(os.getenv("AI_PHOTO_LIMIT", "8"))
-    online_price_sites: list[str] = field(default_factory=lambda: _list("ONLINE_PRICE_SITES") or ["amazon.in", "flipkart.com"])
+    # Shops checked for the home market. Defaults come from app/marketplaces.py for MARKET_COUNTRY.
+    online_price_sites: list[str] = field(default_factory=lambda: _list("ONLINE_PRICE_SITES") or sites_for(_COUNTRY))
+    market_country: str = _COUNTRY                              # two-letter code, used for web search location
+    # Countries the team buys for, e.g. "CA,US,IN". A property's country picks its shops and currency
+    # when it is in this list; anything else uses MARKET_COUNTRY.
+    supported_countries: list[str] = field(default_factory=lambda: [country_code(c) for c in _list("SUPPORTED_COUNTRIES")]
+                                           or [_COUNTRY])
+    price_flag_pct: float = float(os.getenv("PRICE_FLAG_PCT", "25"))   # flag items this much above the typical price
     anthropic_web_search_tool: str = os.getenv("ANTHROPIC_WEB_SEARCH_TOOL", "web_search_20250305")
+    # --- approvals and gap checks ---
+    # A buying plan worth more than this (in the plan's currency) needs an admin to approve it; a manager can't.
+    # 0 = off, so managers and admins approve everything as before.
+    approval_admin_above: float = float(os.getenv("APPROVAL_ADMIN_ABOVE", "0"))
+    # Rejecting a plan must come with a reason. Off by default.
+    require_reject_reason: bool = os.getenv("REQUIRE_REJECT_REASON", "false").lower() == "true"
+    # Before approval the agent compares the plan with the checklist and lists what is missing or doubled.
+    # With this on, a plan that still has missing checklist items can't be approved until someone clears them.
+    block_approval_on_gaps: bool = os.getenv("BLOCK_APPROVAL_ON_GAPS", "false").lower() == "true"
+    # The same item type ordered again for a property within this many days is flagged as a possible duplicate.
+    duplicate_window_days: int = int(os.getenv("DUPLICATE_WINDOW_DAYS", "30"))
+    # Onboarding steps left open this many days past their due date are reported as overdue.
+    onboarding_overdue_days: int = int(os.getenv("ONBOARDING_OVERDUE_DAYS", "3"))
     # After an inspection is analysed, draft purchase requests automatically (still need approval).
     auto_create_requests: bool = os.getenv("AUTO_CREATE_REQUESTS", "true").lower() == "true"
     max_photo_mb: int = int(os.getenv("MAX_PHOTO_MB", "10"))
