@@ -83,6 +83,10 @@ class CatalogItemIn(BaseModel):
     unit_price_estimate: float = Field(..., gt=0, description="Estimated price for one unit; must be above 0")
     store_sku: Optional[str] = None
     search_name: Optional[str] = Field(None, max_length=200, description="Optional brand / product name the agent searches for online")
+    store: Optional[str] = Field(None, max_length=60, description="Where this is normally bought, e.g. Amazon, IKEA")
+    product_url: Optional[str] = Field(None, max_length=1000, description="Direct link to the product")
+    item_type: Optional[str] = Field(None, max_length=80, description="Generic type used to cross-check carts, e.g. kettle")
+    is_decor: bool = Field(False, description="Chosen by hand per unit; never added to orders automatically")
     description: Optional[str] = None
     active: bool = True
 
@@ -98,6 +102,10 @@ class CatalogItemUpdate(BaseModel):
     unit_price_estimate: Optional[float] = Field(None, gt=0)
     store_sku: Optional[str] = None
     search_name: Optional[str] = Field(None, max_length=200)
+    store: Optional[str] = Field(None, max_length=60)
+    product_url: Optional[str] = Field(None, max_length=1000)
+    item_type: Optional[str] = Field(None, max_length=80)
+    is_decor: Optional[bool] = None
     description: Optional[str] = None
     active: Optional[bool] = None
 

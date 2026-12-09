@@ -344,4 +344,3 @@ def import_catalog(db: Session, text: str, replace: bool = False) -> dict:
                 hidden += 1
     db.commit()
     return {"created": created, "updated": updated, "hidden": hidden, "errors": errors}
-    

@@ -454,4 +454,3 @@ class OnboardingStep(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     property: Mapped[Property] = relationship(back_populates="onboarding_steps")
-    

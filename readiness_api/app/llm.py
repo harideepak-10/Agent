@@ -64,7 +64,7 @@ class AnthropicClient:
     def search_json(self, system: str, user: str, domains: list[str], max_uses: int = 10) -> dict:
         """Let Claude search the web (only `domains`) and answer with JSON."""
         tool = {"type": settings.anthropic_web_search_tool, "name": "web_search", "max_uses": max_uses,
-                "user_location": {"type": "approximate", "country": "IN"}}
+                "user_location": {"type": "approximate", "country": settings.market_country}}
         if domains:
             tool["allowed_domains"] = domains
         messages = [{"role": "user", "content": user}]

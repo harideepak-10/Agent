@@ -38,7 +38,7 @@ Do not repeat anything already in the rule findings. Never invent problems the n
 Return JSON:
 {"summary": "<2-3 sentences for the operations team>",
  "extra_findings": [{"name": "...", "category": "Safety|Access|Linen|Bathroom|Kitchen|Laundry|Bedroom|Furniture|Electrical|Cleaning|General",
-                     "qty": <number>, "detail": "<why, quoting the note>", "estimated_unit_price": <number in INR or 0>}]}"""
+                     "qty": <number>, "detail": "<why, quoting the note>", "estimated_unit_price": <number in CAD or 0>}]}"""
 
 
 AI_PHOTOS = """
@@ -91,7 +91,7 @@ def analyse(db: Session, inspection: Inspection, llm: Optional[LLMClient]) -> tu
 
     # 1. catalog rules
     for item in db.scalars(select(CatalogItem).where(CatalogItem.active.is_(True))):
-        if not applies_to(item, prop):
+        if not applies_to(item, prop) or item.is_decor:     # decor is picked by hand, never auto-added
             continue
         it = reported.get(item.id)
         if (it and it.not_applicable) or (not it and item.id in excluded):
