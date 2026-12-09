@@ -6,7 +6,8 @@ import secrets
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import JSON, Boolean, DateTime, Enum, Float, ForeignKey, Integer, LargeBinary, String, Text
+from sqlalchemy import (JSON, Boolean, DateTime, Enum, Float, ForeignKey, Integer, LargeBinary, String, Text,
+                        UniqueConstraint)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -135,6 +136,8 @@ class Property(Base):
 
     inspections: Mapped[list["Inspection"]] = relationship(back_populates="property", cascade="all, delete-orphan")
     findings: Mapped[list["Finding"]] = relationship(back_populates="property", cascade="all, delete-orphan")
+    onboarding_steps: Mapped[list["OnboardingStep"]] = relationship(
+        back_populates="property", cascade="all, delete-orphan", order_by="OnboardingStep.position")
 
     @property
     def address(self) -> str:
@@ -158,6 +161,13 @@ class CatalogItem(Base):
     store_sku: Mapped[Optional[str]] = mapped_column(String(100))
     # optional: what to search for online, e.g. "Prestige 1.5L stainless steel electric kettle"
     search_name: Mapped[Optional[str]] = mapped_column(String(200))
+    # where we normally buy it (Amazon, Walmart, IKEA, Costco, Home Depot…) and the exact product page
+    store: Mapped[Optional[str]] = mapped_column(String(60))
+    product_url: Mapped[Optional[str]] = mapped_column(String(1000))
+    # "kettle", "duvet cover"…: used to cross-check carts by item type rather than by brand
+    item_type: Mapped[Optional[str]] = mapped_column(String(80))
+    # decor (lamps, art, throws…) is chosen by hand per unit and never auto-added to orders
+    is_decor: Mapped[bool] = mapped_column(Boolean, default=False)
     description: Mapped[Optional[str]] = mapped_column(Text)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
@@ -284,7 +294,7 @@ class PurchaseRequest(Base):
     status: Mapped[PRStatus] = mapped_column(Enum(PRStatus), default=PRStatus.pending_approval, index=True)
     estimate_total: Mapped[float] = mapped_column(Float, default=0)
     quoted_total: Mapped[Optional[float]] = mapped_column(Float)
-    currency: Mapped[str] = mapped_column(String(3), default="INR")
+    currency: Mapped[str] = mapped_column(String(3), default="CAD")
     requested_by: Mapped[str] = mapped_column(String(100), default="agent")
     approved_by: Mapped[Optional[str]] = mapped_column(String(100))
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
@@ -307,6 +317,11 @@ class PurchaseRequest(Base):
     eta: Mapped[Optional[str]] = mapped_column(String(40))
     vendor_note: Mapped[Optional[str]] = mapped_column(Text)
     notes: Mapped[Optional[str]] = mapped_column(Text)
+    # Approval: a plan above APPROVAL_ADMIN_ABOVE can only be approved by an admin.
+    requires_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    rejection_reason: Mapped[Optional[str]] = mapped_column(Text)
+    # What the agent found when it checked the plan: {"missing": [...], "duplicates": [...], "flags": [...]}.
+    gap_report: Mapped[Optional[dict]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -315,6 +330,10 @@ class PurchaseRequest(Base):
     lines: Mapped[list["PurchaseLine"]] = relationship(back_populates="request", cascade="all, delete-orphan")
     events: Mapped[list["TrackingEvent"]] = relationship(back_populates="request", cascade="all, delete-orphan",
                                                           order_by="TrackingEvent.at")
+    shipments: Mapped[list["Shipment"]] = relationship(back_populates="request", cascade="all, delete-orphan",
+                                                        order_by="Shipment.id")
+    approvals: Mapped[list["ApprovalRecord"]] = relationship(back_populates="request", cascade="all, delete-orphan",
+                                                              order_by="ApprovalRecord.at")
 
 
 class PurchaseLine(Base):
@@ -332,6 +351,8 @@ class PurchaseLine(Base):
     note: Mapped[Optional[str]] = mapped_column(String(300))
     buy_url: Mapped[Optional[str]] = mapped_column(String(1000))      # product page, for online buys
     buy_store: Mapped[Optional[str]] = mapped_column(String(60))
+    # Warnings the agent attached to this line: price_high, out_of_stock, duplicate, not_on_checklist.
+    flags: Mapped[Optional[list]] = mapped_column(JSON)
 
     request: Mapped[PurchaseRequest] = relationship(back_populates="lines")
     finding: Mapped[Optional[Finding]] = relationship()
@@ -360,3 +381,77 @@ class TrackingEvent(Base):
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     request: Mapped[PurchaseRequest] = relationship(back_populates="events")
+
+
+class Shipment(Base):
+    """One package on its way. An order can arrive in several shipments, each with its own tracking number."""
+    __tablename__ = "shipments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("purchase_requests.id", ondelete="CASCADE"), index=True)
+    carrier: Mapped[Optional[str]] = mapped_column(String(100))
+    tracking_number: Mapped[Optional[str]] = mapped_column(String(100), index=True)
+    tracking_id: Mapped[Optional[str]] = mapped_column(String(64))           # AfterShip tracking id
+    tracking_url: Mapped[Optional[str]] = mapped_column(String(500))
+    status: Mapped[str] = mapped_column(String(20), default="dispatched")    # pending | dispatched | delivered | exception
+    tracking_status: Mapped[Optional[str]] = mapped_column(String(200))      # the courier's latest words
+    eta: Mapped[Optional[str]] = mapped_column(String(40))
+    delivered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    note: Mapped[Optional[str]] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    request: Mapped[PurchaseRequest] = relationship(back_populates="shipments")
+    items: Mapped[list["ShipmentLine"]] = relationship(back_populates="shipment", cascade="all, delete-orphan")
+
+
+class ShipmentLine(Base):
+    """Which ordered item, and how many, is in a shipment; received_qty is what was counted on arrival."""
+    __tablename__ = "shipment_lines"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shipment_id: Mapped[int] = mapped_column(ForeignKey("shipments.id", ondelete="CASCADE"), index=True)
+    line_id: Mapped[int] = mapped_column(ForeignKey("purchase_lines.id", ondelete="CASCADE"), index=True)
+    qty: Mapped[float] = mapped_column(Float)
+    received_qty: Mapped[Optional[float]] = mapped_column(Float)
+    note: Mapped[Optional[str]] = mapped_column(String(300))
+
+    shipment: Mapped[Shipment] = relationship(back_populates="items")
+    line: Mapped[PurchaseLine] = relationship()
+
+
+class ApprovalRecord(Base):
+    """Who decided what on a purchase request, and why. Kept forever; never edited."""
+    __tablename__ = "approval_records"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("purchase_requests.id", ondelete="CASCADE"), index=True)
+    step: Mapped[str] = mapped_column(String(20))            # plan | quote | admin
+    decision: Mapped[str] = mapped_column(String(20))        # approved | rejected | escalated | cancelled
+    by: Mapped[str] = mapped_column(String(100))
+    reason: Mapped[Optional[str]] = mapped_column(Text)
+    amount: Mapped[Optional[float]] = mapped_column(Float)
+    currency: Mapped[Optional[str]] = mapped_column(String(3))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    request: Mapped[PurchaseRequest] = relationship(back_populates="approvals")
+
+
+class OnboardingStep(Base):
+    """One step on a property's way from signed agreement to live listing."""
+    __tablename__ = "onboarding_steps"
+    __table_args__ = (UniqueConstraint("property_id", "key", name="uq_onboarding_property_key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    property_id: Mapped[int] = mapped_column(ForeignKey("properties.id", ondelete="CASCADE"), index=True)
+    key: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(200))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    owner: Mapped[Optional[str]] = mapped_column(String(100))        # who is responsible
+    status: Mapped[str] = mapped_column(String(20), default="todo")  # todo | in_progress | blocked | done | skipped
+    due_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    completed_by: Mapped[Optional[str]] = mapped_column(String(100))
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    property: Mapped[Property] = relationship(back_populates="onboarding_steps")
+    
