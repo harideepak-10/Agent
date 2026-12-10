@@ -7,7 +7,9 @@ export const words = (s) => String(s ?? "").replace(/_/g, " ");
 export const qty = (n) => (Number.isInteger(n) ? n : Number(n).toFixed(1));
 export const day = (iso) => (iso ? new Date(iso).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : "");
 export const when = (iso) => (iso ? new Date(iso).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
-export function money(n, cur = "INR") {
+// Used where a page has no currency of its own (catalog prices, totals). Set VITE_CURRENCY at build time, e.g. CAD.
+const DEFAULT_CURRENCY = import.meta.env.VITE_CURRENCY || "INR";
+export function money(n, cur = DEFAULT_CURRENCY) {
   if (n === null || n === undefined) return "—";
   try { return new Intl.NumberFormat(undefined, { style: "currency", currency: cur, maximumFractionDigits: 0 }).format(n); }
   catch { return `${cur} ${Math.round(n)}`; }

@@ -2,8 +2,9 @@ import { get, post } from "../api";
 import { STAFF, useAuth } from "../auth";
 import Icon from "../icons";
 import { useState } from "react";
-import { Loading, Modal, money, qty, useLoad, useModal, useToast } from "../ui";
+import { Field, Loading, Modal, money, qty, useLoad, useModal, useToast } from "../ui";
 import PrCard from "./PrCard";
+import { AdminNote, ApprovalHistory, FlagChips, GapReport } from "./PlanChecks";
 
 const CLOSED = ["cancelled", "rejected"];
 
@@ -12,6 +13,7 @@ const CLOSED = ["cancelled", "rejected"];
 export default function Comparison({ prs, onChange }) {
   const { can } = useAuth();
   const staff = can(...STAFF);
+  const isAdmin = can("admin");
   const toast = useToast();
   const [modal, open] = useModal();
   const first = prs[0];
@@ -36,8 +38,8 @@ export default function Comparison({ prs, onChange }) {
   const approve = () => open((close) => (
     <Modal title="Approve this buying plan?" ok="Approve" onClose={close}
       text={bestPrice
-        ? `The agent checks Amazon and Flipkart and asks ${vendorNames.join(", ")} for their prices. When they've replied (or the reply time is up), you see every price side by side and confirm who supplies what.`
-        : "The agent checks Amazon and Flipkart first. Items there at the same or a lower price are listed for you to buy online. "
+        ? `The agent checks the online shops and asks ${vendorNames.join(", ")} for their prices. When they've replied (or the reply time is up), you see every price side by side and confirm who supplies what.`
+        : "The agent checks the online shops first. Items there at the same or a lower price are listed for you to buy online. "
         + (vendorNames.length ? `Everything else goes to ${vendorNames.join(", ")} at the catalog price, and the first vendor to accept an item gets it.`
           : "No vendor serves this city, so items that aren't cheaper online go back on the list.")}
       onSubmit={async () => {
@@ -53,7 +55,9 @@ export default function Comparison({ prs, onChange }) {
   ));
   const rejectAll = () => open((close) => (
     <Modal title="Reject this buying plan?" danger ok="Reject" onClose={close} text="Nothing is sent. The items go back to the list."
-      onSubmit={async () => { await post(`/purchase-requests/${pending[0].id}/reject`, {}); toast("Rejected"); refresh(); }} />
+      onSubmit={async (fd) => { await post(`/purchase-requests/${pending[0].id}/reject`, { reason: fd.get("reason") || null }); toast("Rejected"); refresh(); }}>
+      <Field name="reason" label="Reason" />
+    </Modal>
   ));
   const checkOnline = async () => {
     toast("Checking online prices… this can take up to a minute");
@@ -91,11 +95,13 @@ export default function Comparison({ prs, onChange }) {
         {status}
       </div>
 
+      {pending.length > 0 && <><AdminNote pr={pending[0]} isAdmin={isAdmin} /><GapReport prId={pending[0].id} staff={staff} /></>}
+
       <div className="table-wrap"><table>
         <thead><tr><th>Item</th><th className="num">Qty</th><th className="num">Catalog price</th><th className="num">Online</th><th>Buying from</th></tr></thead>
         <tbody>{plan.rows.map((r) => (
           <tr key={r.name}>
-            <td>{r.name}</td><td className="num">{qty(r.qty)} {r.unit}</td>
+            <td>{r.name}<FlagChips flags={r.flags} /></td><td className="num">{qty(r.qty)} {r.unit}</td>
             <td className="num">{money(r.estimate, cur)}</td>
             <td className={`num ${r.cheaper_online ? "best" : ""}`}>
               <OnlinePrices row={r} checked={plan.online_checked_at} cur={cur} />
@@ -104,14 +110,15 @@ export default function Comparison({ prs, onChange }) {
           </tr>))}</tbody>
         <tfoot><tr><td><strong>Total</strong></td><td /><td className="num"><strong>{money(plan.estimate_total, cur)}</strong></td><td /><td /></tr></tfoot>
       </table></div>
-      <p className="muted">Prices are per unit. Green: the same or cheaper online than the catalog price, so it's bought online.
+      <p className="muted">Prices are per unit. Green: the same or cheaper online than the catalog price, so it's bought online.{plan.sites?.length > 0 && ` Shops checked: ${plan.sites.join(", ")}.`}
         {pending.length > 0 && !plan.online_checked_at && " Online prices are checked when you approve."}</p>
 
       {staff && pending.length > 0 && (
         <div className="pr-actions" style={{ marginTop: 12 }}>
-          <button className="btn primary sm" onClick={approve}>Approve</button>
+          <button className="btn primary sm" onClick={approve} disabled={pending.some((p) => p.requires_admin) && !isAdmin}
+            title={pending.some((p) => p.requires_admin) && !isAdmin ? "Only an admin can approve this plan" : undefined}>Approve</button>
           <button className="btn danger sm" onClick={rejectAll}>Reject</button>
-          <button className="btn ghost sm" onClick={checkOnline}>{plan.online_checked_at ? "Check online prices again" : "Preview Amazon / Flipkart prices"}</button>
+          <button className="btn ghost sm" onClick={checkOnline}>{plan.online_checked_at ? "Check online prices again" : "Preview online prices"}</button>
         </div>
       )}
 
@@ -129,12 +136,13 @@ export default function Comparison({ prs, onChange }) {
             .map((p) => <PrCard key={p.id} pr={p} onChange={refresh} inGroup />)}</div>
         </details>
       )}
+      <ApprovalHistory prId={first.id} />
       {modal}
     </article>
   );
 }
 
-/** Every store's price for an item (Amazon, Flipkart…), cheapest first; the cheapest is the one used. */
+/** Every store's price for an item (Amazon, Walmart, Flipkart…), cheapest first; the cheapest is the one used. */
 function OnlinePrices({ row, checked, cur }) {
   const all = row.online_all?.length ? row.online_all : row.online ? [row.online] : [];
   if (!all.length) return <span className="muted">{checked ? "Not found" : "—"}</span>;
@@ -149,7 +157,7 @@ function OnlinePrices({ row, checked, cur }) {
   );
 }
 
-const when = (iso) => new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const when = (iso) => new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 /** Best price: every vendor's price and the online price per item; the team confirms who supplies what. */
 function Decide({ plan, first, onDone, reload }) {
