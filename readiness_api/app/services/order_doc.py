@@ -9,11 +9,17 @@ One linked order document per property, store carts, the by-type cross-check, an
 - check_plan(): the gap check run before approval: checklist items no order covers, items ordered twice or
   beyond what the checklist needs, items that aren't on the checklist, and the price / stock flags.
 - import_catalog(): load the master supply sheet (CSV) into the catalog.
+- record_event(): called when an order moves on (approved, confirmed, delivered, installed). Saves a dated
+  snapshot of the order record and emails it (CSV attached) to ORDER_RECORD_EMAILS. It never raises, so it
+  can't break the order that triggered it. snapshots() lists the saved copies.
 """
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import json
+import logging
 import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlparse
@@ -24,7 +30,10 @@ from sqlalchemy.orm import Session
 from ..catalog import applies_to, required_qty
 from ..config import settings
 from ..marketplaces import amazon_cart_url, country_code, currency_for
-from ..models import CatalogItem, Finding, FindingStatus, Property, PRStatus, PurchaseLine, PurchaseRequest, QtyRule
+from ..models import (CatalogItem, Finding, FindingStatus, OrderRecordSnapshot, Property, PRStatus, PurchaseLine,
+                      PurchaseRequest, QtyRule)
+
+log = logging.getLogger(__name__)
 
 LIVE = (PRStatus.pending_approval, PRStatus.approved, PRStatus.sent, PRStatus.quote_review, PRStatus.confirmed,
         PRStatus.dispatched, PRStatus.delivered, PRStatus.installed)
@@ -104,7 +113,12 @@ def _has_findings(db: Session, prop: Property) -> bool:
 
 
 def order_document_csv(db: Session, prop: Property) -> str:
-    doc = order_document(db, prop)
+    return _csv(prop, order_document(db, prop))
+
+
+def _csv(prop: Property, doc: dict) -> str:
+    """The order record as a spreadsheet. Works from a document dict, so a saved snapshot can be turned into
+    exactly the CSV it would have been on the day."""
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["Property", prop.code, prop.name])
@@ -126,6 +140,106 @@ def order_document_csv(db: Session, prop: Property) -> str:
         for x in doc["decor_to_pick"]:
             w.writerow(["", "", x["item"]])
     return buf.getvalue()
+
+
+# ---- automatic snapshots and email --------------------------------------------------------------------------
+
+EMAIL_COOLDOWN_MINUTES = 10      # the same kind of email for the same property is sent at most this often
+
+EVENT_LABELS = {"plan_approved": "plan approved", "confirmed": "order confirmed", "delivered": "goods delivered",
+                "installed": "items installed", "manual": "saved by hand"}
+
+
+def _digest(doc: dict) -> str:
+    """Fingerprint of what matters in the record, so the same record isn't saved twice."""
+    keep = {"lines": [[x["request"], x["status"], x["item"], x["qty"], x["store"], x["unit_price"], x["link"]]
+                      for x in doc["lines"]],
+            "not_ordered": [[x["item"], x["qty"]] for x in doc["not_ordered"]], "total": doc["total"]}
+    return hashlib.sha1(json.dumps(keep, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _summary(doc: dict) -> str:
+    text = f'{len(doc["lines"])} items ordered, {doc["total"]:,.2f} {doc["currency"]}'
+    if doc["not_ordered"]:
+        text += f', {len(doc["not_ordered"])} still to order'
+    return text
+
+
+def snapshot(db: Session, prop: Property, reason: str, actor: str = "system",
+             force: bool = False) -> OrderRecordSnapshot | None:
+    """Save a dated copy of the order record. Returns None when snapshots are off (a manual one always works),
+    when nothing has been ordered yet, or when the record is the same as the last saved copy."""
+    if reason != "manual" and not settings.order_record_snapshots:
+        return None
+    doc = order_document(db, prop)
+    if not doc["lines"] and reason != "manual":
+        return None
+    digest = _digest(doc)
+    last = db.scalar(select(OrderRecordSnapshot).where(OrderRecordSnapshot.property_id == prop.id)
+                     .order_by(OrderRecordSnapshot.id.desc()).limit(1))
+    if last is not None and last.digest == digest and not force:
+        return None
+    snap = OrderRecordSnapshot(property_id=prop.id, reason=reason, summary=_summary(doc), digest=digest,
+                               data=json.loads(json.dumps(doc, default=str)), item_count=len(doc["lines"]),
+                               currency=doc["currency"], created_by=actor)
+    db.add(snap)
+    db.flush()
+    return snap
+
+
+def snapshots(db: Session, prop: Property) -> list[OrderRecordSnapshot]:
+    """Saved copies, newest first."""
+    return list(db.scalars(select(OrderRecordSnapshot).where(OrderRecordSnapshot.property_id == prop.id)
+                           .order_by(OrderRecordSnapshot.id.desc())))
+
+
+def snapshot_csv(prop: Property, snap: OrderRecordSnapshot) -> str:
+    return _csv(prop, snap.data)
+
+
+def email_record(db: Session, prop: Property, snap: OrderRecordSnapshot) -> list[str]:
+    """Email a snapshot (CSV attached) to ORDER_RECORD_EMAILS when its event is one of ORDER_RECORD_EMAIL_EVENTS.
+    Returns the addresses it reached. Nothing is sent, and nothing fails, when email isn't set up."""
+    if not settings.order_record_emails or snap.reason not in settings.order_record_email_events:
+        return []
+    if not (settings.smtp_host and settings.smtp_from):
+        return []
+    recent = db.scalar(select(OrderRecordSnapshot.id).where(
+        OrderRecordSnapshot.property_id == prop.id, OrderRecordSnapshot.reason == snap.reason,
+        OrderRecordSnapshot.emailed_to.isnot(None), OrderRecordSnapshot.id != snap.id,
+        OrderRecordSnapshot.created_at >= datetime.now(timezone.utc) - timedelta(minutes=EMAIL_COOLDOWN_MINUTES)).limit(1))
+    if recent is not None:      # several orders in one group move together: one email is enough
+        return []
+    from ..channels import ChannelError, send_email
+    label = EVENT_LABELS.get(snap.reason, snap.reason)
+    link = f"\n\nOpen: {settings.app_url}/properties/{prop.id}?tab=record" if settings.app_url else ""
+    body = (f"{prop.name} ({prop.code}): {label}.\n\n{snap.summary}.\n"
+            f"The full order record is attached as a spreadsheet.{link}\n\n{settings.company_name}")
+    attach = [(f"{prop.code}-order-record-{snap.created_at:%Y-%m-%d}.csv", snapshot_csv(prop, snap).encode("utf-8"),
+               "text/csv")]
+    sent = []
+    for to in settings.order_record_emails:
+        try:
+            send_email(to, f"{prop.code}: order record ({label})", body, attachments=attach)
+            sent.append(to)
+        except ChannelError as exc:
+            log.warning("order record email to %s failed: %s", to, exc)
+    if sent:
+        snap.emailed_to = ", ".join(sent)[:500]
+    return sent
+
+
+def record_event(db: Session, prop: Property, reason: str, actor: str = "system") -> OrderRecordSnapshot | None:
+    """Something happened to an order: save a snapshot and email it. Never raises."""
+    try:
+        with db.begin_nested():                 # a failure here rolls back only this, not the order
+            snap = snapshot(db, prop, reason, actor)
+            if snap is not None:
+                email_record(db, prop, snap)
+        return snap
+    except Exception:                           # noqa: BLE001
+        log.exception("order record snapshot failed for property %s", prop.id)
+        return None
 
 
 def carts(db: Session, prop: Property) -> list[dict]:
@@ -344,3 +458,4 @@ def import_catalog(db: Session, text: str, replace: bool = False) -> dict:
                 hidden += 1
     db.commit()
     return {"created": created, "updated": updated, "hidden": hidden, "errors": errors}
+    

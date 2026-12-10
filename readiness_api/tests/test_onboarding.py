@@ -1,7 +1,17 @@
 """The 12-step checklist from signed agreement to live listing."""
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
+from app.config import settings
 from tests.test_shipments_approvals import TORONTO
+
+
+@pytest.fixture(autouse=True)
+def manual_start(monkeypatch):
+    """These tests are about the checklist itself, so a new property starts without one (the old behaviour).
+    The automatic start is tested in test_automation.py."""
+    monkeypatch.setattr(settings, "auto_start_onboarding", False)
 
 
 def new_property(client):
@@ -80,3 +90,4 @@ def test_inspection_step_is_ticked_off_by_the_app(client):
     client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True, "items": []})
     step = next(s for s in client.get(f"/properties/{pid}/onboarding").json()["steps"] if s["key"] == "inspection")
     assert step["status"] == "done" and step["completed_by"] == "system"
+    

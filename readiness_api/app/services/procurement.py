@@ -59,9 +59,39 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Order events that save a snapshot of the property's order record (and email it), and the events after which
+# the property's onboarding steps are brought up to date.
+_SNAPSHOT_ON = {"confirmed": "confirmed", "delivered": "delivered", "installed": "installed"}
+_SYNC_ON = {"dispatched", "cancelled", "rejected"}
+
+
+def automate(pr: PurchaseRequest, reason: Optional[str] = None) -> None:
+    """An order moved on. Let the property's onboarding checklist catch up and, when `reason` is given, save a
+    dated snapshot of its order record and email it (ORDER_RECORD_EMAILS). Never raises: a problem here is
+    logged and must not stop the order itself."""
+    from sqlalchemy.orm import object_session
+    db = object_session(pr)
+    prop = pr.property if db is not None else None
+    if db is None or prop is None:
+        return
+    try:
+        db.flush()               # the checks below read the database, so the order's new state has to be in it
+    except Exception:            # noqa: BLE001 — the caller will hit the same error itself, with a better message
+        log.exception("could not flush before automation for %s", pr.number)
+        return
+    from . import onboarding, order_doc
+    onboarding.sync_property(db, prop)
+    if reason:
+        order_doc.record_event(db, prop, reason)
+
+
 def event(pr: PurchaseRequest, status: str, actor: str, note: Optional[str] = None) -> None:
     pr.events.append(TrackingEvent(status=status, actor=actor, note=note, at=_now()))
     notify.on_event(pr, status, actor, note)
+    if status in _SNAPSHOT_ON:
+        automate(pr, _SNAPSHOT_ON[status])
+    elif status in _SYNC_ON:
+        automate(pr)
 
 
 # ---------------------------------------------------------------- approval rules
@@ -345,6 +375,13 @@ def place_online(pr: PurchaseRequest) -> None:
 
 
 def approve(db: Session, pr: PurchaseRequest, approved_by: str, role: Optional[str] = None) -> PurchaseRequest:
+    """Approve the buying plan (see _approve_plan), then save the order record and update the onboarding steps."""
+    result = _approve_plan(db, pr, approved_by, role)
+    automate(result, "plan_approved")
+    return result
+
+
+def _approve_plan(db: Session, pr: PurchaseRequest, approved_by: str, role: Optional[str] = None) -> PurchaseRequest:
     """Approve the buying plan: check online prices, buy online what's at or below the catalog
     price, and send the rest to every vendor at the catalog price.
 
@@ -518,6 +555,14 @@ def _online_request(db: Session, lead: PurchaseRequest, picks: list[tuple["Purch
 
 def decide(db: Session, pr: PurchaseRequest, by: str, choices: Optional[dict] = None,
            role: Optional[str] = None) -> PurchaseRequest:
+    """Confirm the best-price plan (see _decide_plan), then save the order record and update the onboarding steps."""
+    result = _decide_plan(db, pr, by, choices, role)
+    automate(result, "confirmed")
+    return result
+
+
+def _decide_plan(db: Session, pr: PurchaseRequest, by: str, choices: Optional[dict] = None,
+                 role: Optional[str] = None) -> PurchaseRequest:
     """Best price: give each item to the chosen (default: recommended) supplier and close the rest.
     choices: {item_key: "online" | <request id> | "none"} to override the recommendation.
     Above APPROVAL_ADMIN_ABOVE only an admin can decide; the decision is logged."""
@@ -861,3 +906,4 @@ def _mark_findings(pr: PurchaseRequest, status: FindingStatus, only_available: b
         if only_available and l.available is False:
             continue
         l.finding.status = status
+        

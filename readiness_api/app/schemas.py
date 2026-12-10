@@ -316,6 +316,22 @@ class ApprovalRecordOut(ORM):
     at: datetime
 
 
+class OrderSnapshotOut(ORM):
+    id: int
+    property_id: int
+    reason: str = Field(description="plan_approved | confirmed | delivered | installed | manual")
+    summary: Optional[str] = None
+    item_count: int = 0
+    currency: Optional[str] = None
+    emailed_to: Optional[str] = Field(None, description="Who it was emailed to, if anyone")
+    created_by: str = "system"
+    created_at: datetime
+
+
+class OrderSnapshotDetailOut(OrderSnapshotOut):
+    data: dict = Field(description="The order record as it was that day (same shape as /order-document)")
+
+
 class PurchaseRequestOut(ORM):
     id: int
     number: str
@@ -510,3 +526,4 @@ class OnboardingUpdateIn(BaseModel):
     owner: Optional[str] = Field(None, max_length=100)
     due_date: Optional[datetime] = None
     notes: Optional[str] = Field(None, max_length=2000)
+    

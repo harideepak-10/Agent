@@ -6,7 +6,8 @@ Things the agent does because time passed. `run(db)` is called every REMINDER_CH
 - Best-price replies have closed: tell the team to pick the suppliers.
 - Delivered but not installed for a few days: remind the team.
 - A ready property is due for its next inspection: tell everyone.
-- An onboarding step is overdue: tell the team.
+- Onboarding steps the app can see for itself are brought up to date (a safety net), then any that are
+  overdue are reported to the team.
 - Email the team any important notifications that are waiting.
 
 Each reminder has a key, so it is only ever sent once.
@@ -63,7 +64,7 @@ def last_inspections(db: Session, property_ids: Optional[list[int]] = None) -> d
 
 def run(db: Session) -> dict[str, int]:
     now = _now()
-    done = {"approval": 0, "vendor": 0, "decide": 0, "install": 0, "reinspect": 0, "onboarding": 0, "emails": 0}
+    done = {"approval": 0, "vendor": 0, "decide": 0, "install": 0, "reinspect": 0, "onboarding": 0, "onboarding_synced": 0, "emails": 0}
     open_prs = db.scalars(select(PurchaseRequest).where(PurchaseRequest.status.in_(
         [PRStatus.pending_approval, PRStatus.sent, PRStatus.quote_review, PRStatus.delivered]))).all()
 
@@ -123,8 +124,11 @@ def run(db: Session) -> dict[str, int]:
                           f"/properties/{prop.id}", prop.id, key=f"reinspect:{prop.id}:{insp_id}", audience="all"):
                 done["reinspect"] += 1
 
-    # Onboarding steps past their due date.
+    # Onboarding: first let steps the app can see for itself catch up (a safety net for anything the order events
+    # missed), then report the ones past their due date.
     from . import onboarding
+    done["onboarding_synced"] = onboarding.sync_all(db)
+    db.flush()
     for step in onboarding.overdue_steps(db):
         if notify.add(db, "problem", f"{step.property.name}: \"{step.title.split(':')[0]}\" is overdue",
                       f"Due {step.due_date:%d %b}" + (f", owner: {step.owner}" if step.owner else "") + ".",
@@ -134,3 +138,4 @@ def run(db: Session) -> dict[str, int]:
     db.flush()
     done["emails"] = notify.send_pending_emails(db)
     return done
+    

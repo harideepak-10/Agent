@@ -15,7 +15,7 @@ from ..models import CatalogItem, Condition, Inspection, InspectionItem, Inspect
 from ..schemas import (
     AnalysisOut, FindingOut, InspectionCreate, InspectionItemIn, InspectionItemOut, InspectionOut, PhotoOut,
 )
-from ..services import notify, procurement, stage
+from ..services import notify, onboarding, procurement, stage
 from ..services.analysis import analyse
 
 router = APIRouter(tags=["Inspections"], dependencies=[Depends(anyone)])
@@ -69,6 +69,7 @@ def _run_analysis(db: Session, insp: Inspection) -> AnalysisOut:
                    (summary or "") + (" The purchase plan is waiting for approval." if created else ""),
                    f"/properties/{prop.id}?tab={'purchases' if created else 'findings'}", prop.id)
     stage.recompute(db, prop)
+    onboarding.sync_property(db, prop)          # "Property inspection" is done; "Supplies" may have moved on
     db.commit()
     return AnalysisOut(inspection_id=insp.id, summary=summary, ai_used=ai_used, ai_error=ai_error,
                        findings=[FindingOut.model_validate(f) for f in findings])
@@ -94,6 +95,7 @@ def create_inspection(body: InspectionCreate, prop: Property = Depends(get_prope
         insp.status = "submitted"
         _run_analysis(db, insp)
     else:
+        onboarding.sync_property(db, prop)      # a saved draft puts "Property inspection" in progress
         db.commit()
     db.refresh(insp)
     return _inspection_out(insp)
@@ -164,3 +166,4 @@ def reanalyse(insp: Inspection = Depends(get_inspection), db: Session = Depends(
     if insp.status == "draft":
         raise HTTPException(409, "Submit the inspection first")
     return _run_analysis(db, insp)
+    
