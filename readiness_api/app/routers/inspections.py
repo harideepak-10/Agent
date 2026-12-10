@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -9,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import settings
+from .. import media
 from ..db import get_db
 from ..deps import get_inspection, get_property, pr_out, anyone, staff
 from ..llm import get_llm
@@ -16,16 +15,15 @@ from ..models import CatalogItem, Condition, Inspection, InspectionItem, Inspect
 from ..schemas import (
     AnalysisOut, FindingOut, InspectionCreate, InspectionItemIn, InspectionItemOut, InspectionOut, PhotoOut,
 )
-from ..services import procurement, stage
+from ..services import notify, procurement, stage
 from ..services.analysis import analyse
 
 router = APIRouter(tags=["Inspections"], dependencies=[Depends(anyone)])
 
-ALLOWED_PHOTO = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/heic": ".heic"}
 
 
 def _photo_out(p: InspectionPhoto) -> PhotoOut:
-    return PhotoOut(id=p.id, item_id=p.item_id, caption=p.caption, url=f"{settings.public_base_url}/media/{p.path}")
+    return PhotoOut(id=p.id, item_id=p.item_id, caption=p.caption, url=media.url(p.path))
 
 
 def _inspection_out(i: Inspection) -> InspectionOut:
@@ -64,7 +62,13 @@ def _run_analysis(db: Session, insp: Inspection) -> AnalysisOut:
     created = []
     if settings.auto_create_requests and findings:
         created, _ = procurement.auto_requests(db, insp.property, requested_by="agent")
-    stage.recompute(db, insp.property)
+    prop = insp.property
+    if findings:
+        notify.add(db, "approval" if created else "inspection",
+                   f"Inspection of {prop.name}: {len(findings)} item{'s' if len(findings) != 1 else ''} needed",
+                   (summary or "") + (" The purchase plan is waiting for approval." if created else ""),
+                   f"/properties/{prop.id}?tab={'purchases' if created else 'findings'}", prop.id)
+    stage.recompute(db, prop)
     db.commit()
     return AnalysisOut(inspection_id=insp.id, summary=summary, ai_used=ai_used, ai_error=ai_error,
                        findings=[FindingOut.model_validate(f) for f in findings])
@@ -136,20 +140,10 @@ def replace_item(item_id: int, body: InspectionItemIn, insp: Inspection = Depend
 @router.post("/inspections/{inspection_id}/photos", response_model=PhotoOut, status_code=201)
 async def upload_photo(file: UploadFile = File(...), caption: Optional[str] = Form(None), item_id: Optional[int] = Form(None),
                        insp: Inspection = Depends(get_inspection), db: Session = Depends(get_db)):
-    ext = ALLOWED_PHOTO.get(file.content_type or "")
-    if not ext:
-        raise HTTPException(415, "Photos must be JPEG, PNG, WEBP or HEIC")
-    data = await file.read()
-    if len(data) > settings.max_photo_mb * 1024 * 1024:
-        raise HTTPException(413, f"Photo is larger than {settings.max_photo_mb} MB")
     if item_id and not any(i.id == item_id for i in insp.items):
         raise HTTPException(404, "Item not found on this inspection")
-    rel = f"inspections/{insp.id}/{uuid.uuid4().hex}{ext}"
-    path = os.path.join(settings.upload_dir, rel)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "wb") as fh:
-        fh.write(data)
-    photo = InspectionPhoto(inspection=insp, item_id=item_id, path=rel, caption=caption)
+    key = await media.save_upload(db, file, f"inspections/{insp.id}")
+    photo = InspectionPhoto(inspection=insp, item_id=item_id, path=key, caption=caption)
     db.add(photo)
     db.commit()
     return _photo_out(photo)

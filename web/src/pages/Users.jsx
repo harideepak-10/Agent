@@ -1,6 +1,7 @@
 import { get, patch, post } from "../api";
 import { useAuth } from "../auth";
-import { Check, day, Field, formToObject, Loading, Modal, useLoad, useModal, useToast } from "../ui";
+import Icon from "../icons";
+import { ago, Check, Field, formToObject, initials, Loading, Modal, useLoad, useModal, useToast } from "../ui";
 
 const ROLES = [["inspector", "Inspector: inspects properties"], ["manager", "Manager: approves purchases, vendors, catalog"], ["admin", "Admin: everything, including the team"]];
 
@@ -32,19 +33,24 @@ export default function Users() {
   return (
     <>
       <div className="page-head">
-        <div><h1>Team</h1><p className="muted">Who can sign in and what they can do.</p></div>
-        <div className="actions"><button className="btn primary" onClick={() => form()}>Add team member</button></div>
+        <div><p className="eyebrow">Setup</p><h1>Team</h1><p className="muted">Who can sign in and what they can do.</p></div>
+        <div className="actions"><button className="btn primary" onClick={() => form()}><Icon name="plus" size={16} />Add team member</button></div>
       </div>
       {!data ? <Loading error={error} retry={reload} /> : (
-        <div className="panel table-wrap"><table>
-          <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Last sign-in</th><th /></tr></thead>
-          <tbody>{data.map((u) => (
-            <tr key={u.id}>
-              <td><strong>{u.name}</strong>{u.id === me.id && <span className="muted"> (you)</span>}{!u.active && <> <span className="chip">Disabled</span></>}</td>
-              <td>{u.email}</td><td style={{ textTransform: "capitalize" }}>{u.role}</td><td>{u.last_login_at ? day(u.last_login_at) : "Never"}</td>
-              <td><button className="btn ghost sm" onClick={() => form(u)}>Edit</button></td>
-            </tr>))}</tbody>
-        </table></div>
+        <div className="cards">{data.map((u, i) => (
+          <article key={u.id} className={`person ${u.active ? "" : "off"}`} style={{ "--i": i }}>
+            <div className="person-top">
+              <i className="avatar">{initials(u.name)}</i>
+              <span><h3>{u.name}{u.id === me.id && <small> · you</small>}</h3><small>{u.email}</small></span>
+            </div>
+            <div className="vfoot">
+              <span style={{ display: "flex", gap: 8, alignItems: "center" }}><span className={`role ${u.role}`}>{u.role}</span>
+                {!u.active && <span className="chip">Disabled</span>}</span>
+              <span className="prio">{u.last_login_at ? `Seen ${ago(u.last_login_at)}` : "Never signed in"}</span>
+            </div>
+            <button className="btn ghost sm" onClick={() => form(u)}><Icon name="edit" size={14} />Edit</button>
+          </article>))}
+        </div>
       )}
       {modal}
     </>

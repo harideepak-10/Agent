@@ -1,5 +1,6 @@
 import { get, post } from "../api";
 import { STAFF, useAuth } from "../auth";
+import Icon from "../icons";
 import { useState } from "react";
 import { Loading, Modal, money, qty, useLoad, useModal, useToast } from "../ui";
 import PrCard from "./PrCard";
@@ -97,8 +98,7 @@ export default function Comparison({ prs, onChange }) {
             <td>{r.name}</td><td className="num">{qty(r.qty)} {r.unit}</td>
             <td className="num">{money(r.estimate, cur)}</td>
             <td className={`num ${r.cheaper_online ? "best" : ""}`}>
-              {r.online ? <a href={r.online.url} target="_blank" rel="noopener noreferrer" title={r.online.title}>{money(r.online.price, cur)} <span className="muted">{r.online.store}</span></a>
-                : <span className="muted">{plan.online_checked_at ? "Not found" : "—"}</span>}
+              <OnlinePrices row={r} checked={plan.online_checked_at} cur={cur} />
             </td>
             <td className="src">{route(r)}</td>
           </tr>))}</tbody>
@@ -131,6 +131,21 @@ export default function Comparison({ prs, onChange }) {
       )}
       {modal}
     </article>
+  );
+}
+
+/** Every store's price for an item (Amazon, Flipkart…), cheapest first; the cheapest is the one used. */
+function OnlinePrices({ row, checked, cur }) {
+  const all = row.online_all?.length ? row.online_all : row.online ? [row.online] : [];
+  if (!all.length) return <span className="muted">{checked ? "Not found" : "—"}</span>;
+  return (
+    <span className="online-prices">{all.map((x, i) => (
+      <span key={x.store + i} className={i ? "alt" : ""}>
+        <b>{money(x.price, cur)} <span className="muted">{x.store}</span></b>
+        {x.url ? <a href={x.url} target="_blank" rel="noopener noreferrer" className="product">{x.title || "View product"} <Icon name="external" size={12} /></a>
+          : x.title && <span className="product">{x.title}</span>}
+      </span>))}
+    </span>
   );
 }
 
@@ -197,9 +212,7 @@ function Decide({ plan, first, onDone, reload }) {
                 return <td key={v.request_id} className={`num ${c === String(v.request_id) ? "best" : ""}`}>
                   {!x ? "—" : x.state === "price" ? <>{money(x.price, cur)}{x.price > o.estimate && <div className="muted">above catalog</div>}</>
                     : <span className="muted">{x.state === "cant" ? "Can't supply" : x.state === "waiting" ? "Waiting" : "—"}</span>}</td>; })}
-              <td className={`num ${c === "online" ? "best" : ""}`}>{o.online
-                ? <a href={o.online.url} target="_blank" rel="noopener noreferrer" title={o.online.title}>{money(o.online.price, cur)} <span className="muted">{o.online.store}</span></a>
-                : <span className="muted">{plan.online_checked_at ? "Not found" : "—"}</span>}</td>
+              <td className={`num ${c === "online" ? "best" : ""}`}><OnlinePrices row={o} checked={plan.online_checked_at} cur={cur} /></td>
               <td>
                 {staff ? <select value={c} aria-label={`Buy ${o.name} from`} onChange={(e) => setChoice((m) => ({ ...m, [o.key]: e.target.value }))}>
                   {Object.entries(o.vendors).map(([id, p]) => <option key={id} value={id}>{nameOf(id)} · {money(p, cur)}</option>)}

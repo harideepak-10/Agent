@@ -3,17 +3,17 @@ from __future__ import annotations
 import hmac
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
 from ..deps import get_pr, get_property, get_vendor, pr_out, anyone, staff
-from ..models import Finding, PRStatus, Property, PurchaseRequest, User, Vendor
+from ..models import Finding, PRStatus, Property, PurchaseRequest, Shipment, User, Vendor
 from ..schemas import (
-    AcceptIn, ApproveIn, AutoPurchaseOut, BoughtIn, DecideIn, FindingOut, PurchaseRequestCreate, PurchaseRequestOut, QuoteIn, RejectIn,
-    StatusUpdateIn, StoreWebhookIn,
+    AcceptIn, ApprovalRecordOut, ApproveIn, AutoPurchaseOut, BoughtIn, DecideIn, FindingOut, PurchaseRequestCreate,
+    PurchaseRequestOut, QuoteIn, ReceiveIn, RejectIn, ShipmentIn, ShipmentOut, StatusUpdateIn, StoreWebhookIn,
 )
 from ..services import procurement, stage
 from ..services.procurement import ProcurementError
@@ -83,10 +83,10 @@ def read_request(pr: PurchaseRequest = Depends(get_pr)):
 
 
 @router.post("/purchase-requests/{request_id}/approve", response_model=PurchaseRequestOut,
-             summary="Approve the plan: checks Amazon/Flipkart, buys online what's the same or cheaper, sends the rest to vendors at catalog price")
+             summary="Approve the plan: checks the online shops, buys online what's the same or cheaper, sends the rest to vendors at catalog price")
 def approve(body: ApproveIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
             user: User = Depends(staff)):
-    _guard(procurement.approve, db, pr, body.approved_by or user.name)
+    _guard(procurement.approve, db, pr, body.approved_by or user.name, user.role.value)
     return _done(db, pr)
 
 
@@ -104,7 +104,7 @@ def comparison(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_
 
 
 @router.post("/purchase-requests/{request_id}/online-prices",
-             summary="Check Amazon / Flipkart (ONLINE_PRICE_SITES) now, before approving (approval checks anyway)")
+             summary="Check the online shops for this property's country now, before approving (approval checks anyway)")
 def online_prices(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db), _: User = Depends(staff)):
     from ..services.compare import check_online
     out = _guard(check_online, db, pr)
@@ -112,11 +112,38 @@ def online_prices(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(g
     return out
 
 
+@router.get("/purchase-requests/{request_id}/gaps",
+            summary="Check this plan against the checklist now: what's missing, doubled, or not on the list (nothing is saved)")
+def gaps(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+    from ..services.order_doc import blocking_reason, check_plan
+    report = check_plan(db, pr, save=False)
+    return {**report, "blocks_approval": blocking_reason(report)}
+
+
+@router.post("/purchase-requests/{request_id}/gap-check",
+             summary="Run the gap check and save the result on the plan (also puts warning flags on the items)")
+def gap_check(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db), _: User = Depends(staff)):
+    from ..services.order_doc import blocking_reason, check_plan
+    report = check_plan(db, pr)
+    db.commit()
+    return {**report, "blocks_approval": blocking_reason(report)}
+
+
+@router.get("/purchase-requests/{request_id}/approvals", response_model=list[dict],
+            summary="Who approved, rejected or cancelled this plan, when, why and for how much (all vendors in the plan)")
+def approvals(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+    rows = []
+    for m in procurement.group_members(db, pr):
+        for a in m.approvals:
+            rows.append({**ApprovalRecordOut.model_validate(a).model_dump(mode="json"), "request": m.number})
+    return sorted(rows, key=lambda r: r["at"])
+
+
 @router.post("/purchase-requests/{request_id}/decide", response_model=PurchaseRequestOut,
              summary="Best price: give each item to the cheapest supplier (or your choice) and close the other vendors")
 def decide(body: DecideIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
            user: User = Depends(staff)):
-    _guard(procurement.decide, db, pr, user.name, body.choices)
+    _guard(procurement.decide, db, pr, user.name, body.choices, user.role.value)
     return _done(db, pr)
 
 
@@ -194,3 +221,88 @@ def store_webhook(body: StoreWebhookIn, x_webhook_secret: str | None = Header(de
         raise HTTPException(404, "No purchase request with that store order id")
     procurement.apply_store_update(pr, body.model_dump())
     return _done(db, pr)
+
+
+# ---------------------------------------------------------------- shipments: one order, several packages
+
+def _shipment(db: Session, shipment_id: int) -> Shipment:
+    sh = db.get(Shipment, shipment_id)
+    if sh is None:
+        raise HTTPException(404, "Shipment not found")
+    return sh
+
+
+@router.get("/purchase-requests/{request_id}/shipments", response_model=list[ShipmentOut])
+def list_shipments(pr: PurchaseRequest = Depends(get_pr)):
+    return pr.shipments
+
+
+@router.post("/purchase-requests/{request_id}/shipments", response_model=ShipmentOut, status_code=201,
+             summary="Add a package: its tracking number and which items (and how many) are in it")
+def add_shipment(body: ShipmentIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
+                 user: User = Depends(staff)):
+    from ..services import tracking
+    items = [i.model_dump() for i in body.items] if body.items is not None else None
+    sh = _guard(tracking.add_shipment, db, pr, body.tracking_number, f"team:{user.name}", body.carrier,
+                body.tracking_url, items, body.note)
+    stage.recompute(db, pr.property)
+    db.commit()
+    db.refresh(sh)
+    return sh
+
+
+@router.post("/purchase-requests/{request_id}/shipments/refresh", response_model=PurchaseRequestOut,
+             summary="Ask the courier (AfterShip) about every package that hasn't arrived yet")
+def refresh_shipments(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db), _: User = Depends(staff)):
+    from ..services import tracking
+    _guard(tracking.refresh_shipments, db, pr)
+    return _done(db, pr)
+
+
+@router.get("/purchase-requests/{request_id}/delivery",
+            summary="Per item: ordered, in packages, delivered, counted, short. Shows what is still outstanding")
+def delivery(pr: PurchaseRequest = Depends(get_pr)):
+    from ..services import tracking
+    return {"request": pr.number, "status": pr.status.value, **tracking.coverage(pr),
+            "shipments": [ShipmentOut.model_validate(s).model_dump(mode="json") for s in pr.shipments]}
+
+
+@router.post("/shipments/{shipment_id}/receive",
+             summary="Record what you counted when the package arrived. Anything below what was sent is reported as short")
+def receive_shipment(shipment_id: int, body: ReceiveIn, db: Session = Depends(get_db), user: User = Depends(staff)):
+    from ..services import tracking
+    sh = _shipment(db, shipment_id)
+    out = _guard(tracking.receive, db, sh, [i.model_dump() for i in body.items], user.name)
+    stage.recompute(db, sh.request.property)
+    db.commit()
+    return out
+
+
+@router.delete("/shipments/{shipment_id}", status_code=204,
+               summary="Remove a package added by mistake (not once it has been delivered)")
+def delete_shipment(shipment_id: int, db: Session = Depends(get_db), _: User = Depends(staff)):
+    sh = _shipment(db, shipment_id)
+    if sh.status == "delivered":
+        raise HTTPException(409, "A delivered package can't be removed")
+    db.delete(sh)
+    db.commit()
+
+
+@webhooks.post("/webhooks/tracking",
+               summary="AfterShip pushes courier updates here (header X-Webhook-Secret, or ?secret=)")
+async def tracking_webhook(request: Request, secret: str | None = Query(default=None),
+                           x_webhook_secret: str | None = Header(default=None, alias="X-Webhook-Secret"),
+                           db: Session = Depends(get_db)):
+    given = x_webhook_secret or secret
+    if not settings.aftership_webhook_secret or not given or not hmac.compare_digest(given, settings.aftership_webhook_secret):
+        raise HTTPException(401, "Invalid webhook secret")
+    try:
+        payload = await request.json()
+    except ValueError:
+        raise HTTPException(400, "Body must be JSON")
+    from ..services import tracking
+    touched = tracking.handle_update(db, payload if isinstance(payload, dict) else {})
+    for prop in {pr.property for pr in touched}:
+        stage.recompute(db, prop)
+    db.commit()
+    return {"updated": len(touched)}

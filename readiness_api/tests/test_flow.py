@@ -2,10 +2,10 @@
 from app import stores
 from app.routers import inspections as insp_router
 
-VILLA = {"code": "GOA-0142", "name": "Sea Breeze", "property_type": "villa", "bedrooms": 3, "bathrooms": 2,
-         "beds": 4, "max_guests": 8, "has_kitchen": True, "self_checkin": False, "street": "12 Beach Road",
-         "city": "Goa", "postal_code": "403515", "country": "India", "site_contact_name": "Suresh",
-         "site_contact_phone": "+91 90000 00000"}
+VILLA = {"code": "TOR-0142", "name": "Sea Breeze", "property_type": "villa", "bedrooms": 3, "bathrooms": 2,
+         "beds": 4, "max_guests": 8, "has_kitchen": True, "self_checkin": False, "street": "12 Lakeshore Road",
+         "city": "Toronto", "postal_code": "M5V 2T6", "country": "Canada", "site_contact_name": "Suresh",
+         "site_contact_phone": "+1 416 555 0100"}
 
 
 def checklist(client, pid):
@@ -37,25 +37,25 @@ def test_property_crud_and_checklist(client):
     assert client.post("/properties", json=VILLA).status_code == 409
     cl = checklist(client, pid)
     assert cl["smoke_detector"]["required_qty"] == 4      # 3 bedrooms + 1
-    assert cl["bed_linen_set"]["required_qty"] == 8       # 2 per bed
-    assert cl["towel_set"]["required_qty"] == 16          # 2 per guest
+    assert cl["sheet_set"]["required_qty"] == 8           # 2 per bed
+    assert cl["bath_towel_set"]["required_qty"] == 3      # 1 per bedroom
     assert "key_lockbox" in cl and "kettle" in cl         # always on the list until marked "not needed"
 
 
 def test_full_vendor_flow(client, sent):
     pid = client.post("/properties", json=VILLA).json()["id"]
     vendor = client.post("/vendors", json={"name": "Goa Home Supplies", "email": "shop@example.com",
-                                           "channel": "email", "categories": ["*"], "cities": ["goa"]}).json()
+                                           "channel": "email", "categories": ["*"], "cities": ["toronto"]}).json()
     cl = checklist(client, pid)
-    items = full_inspection(cl, co_detector=(0, 0), bed_linen_set=(6, 1), towel_set=(10, 0))
+    items = full_inspection(cl, co_detector=(0, 0), sheet_set=(6, 1), bath_towel_set=(1, 0))
     items.append({"name": "Bathroom mirror", "category": "Bathroom", "condition": "damaged",
                   "present_qty": 1, "damaged_qty": 1, "needed_qty": 1, "notes": "cracked"})
     insp = client.post(f"/properties/{pid}/inspections", json={"inspector_name": "Anu", "items": items}).json()
     res = client.post(f"/inspections/{insp['id']}/submit").json()
     f = {x["name"]: x for x in res["findings"]}
     assert f["Carbon monoxide detector"]["shortfall_qty"] == 1
-    assert f["Bed linen set"]["shortfall_qty"] == 3       # 8 needed, 5 usable
-    assert f["Towel set (bath + hand)"]["shortfall_qty"] == 6
+    assert f["Sheet set"]["shortfall_qty"] == 3           # 8 needed, 5 usable
+    assert f["Bath towel set"]["shortfall_qty"] == 2      # 3 needed, 1 present
     assert f["Bathroom mirror"]["reason"] == "damaged"
 
     # the mirror isn't in the catalog, so it has no price and waits for the team to set one (dismissed here)
@@ -106,8 +106,8 @@ def test_team_records_acceptance_and_declined_item_reopens(client, sent):
     pr = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
     pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={"approved_by": "D"}).json()
     co = next(l for l in pr["lines"] if l["name"].startswith("Carbon"))
-    pr = client.post(f"/purchase-requests/{pr['id']}/accept", json={"line_ids": [co["id"]], "prices": {str(co["id"]): 2500}}).json()
-    assert pr["status"] == "quote_review" and pr["quoted_total"] == co["qty"] * 2500          # vendor's own price
+    pr = client.post(f"/purchase-requests/{pr['id']}/accept", json={"line_ids": [co["id"]], "prices": {str(co["id"]): 50}}).json()
+    assert pr["status"] == "quote_review" and pr["quoted_total"] == co["qty"] * 50          # vendor's own price
     assert client.post(f"/purchase-requests/{pr['id']}/accept", json={"line_ids": [], "prices": {}}).status_code == 409
     pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={}).json()
     assert pr["status"] == "confirmed"
@@ -207,6 +207,67 @@ def test_photo_upload(client):
                        files={"file": ("a.txt", b"hi", "text/plain")}).status_code == 415
 
 
+def test_cover_is_newest_inspection_photo(client):
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    other = client.post("/properties", json={**VILLA, "code": "NOPHOTO-1"}).json()["id"]
+    assert client.get(f"/properties/{pid}").json()["cover_url"] is None
+    insp = client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A"}).json()
+    client.post(f"/inspections/{insp['id']}/photos", files={"file": ("a.png", b"\x89PNG....", "image/png")})
+    newest = client.post(f"/inspections/{insp['id']}/photos", files={"file": ("b.png", b"\x89PNG....", "image/png")}).json()["url"]
+    covers = {p["id"]: p["cover_url"] for p in client.get("/properties").json()}
+    assert covers == {pid: newest, other: None}
+    assert client.get(f"/properties/{pid}").json()["cover_url"] == newest
+    assert client.get(f"/properties/{pid}/readiness").json()["property"]["cover_url"] == newest
+
+
+def test_uploaded_property_photo_beats_inspection_photo(client):
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    insp = client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A"}).json()
+    from_insp = client.post(f"/inspections/{insp['id']}/photos", files={"file": ("a.png", b"\x89PNG....", "image/png")}).json()["url"]
+    assert client.post(f"/properties/{pid}/photo", files={"file": ("x.txt", b"hi", "text/plain")}).status_code == 415
+    first = client.post(f"/properties/{pid}/photo", files={"file": ("p.jpg", b"\xff\xd8one", "image/jpeg")}).json()
+    assert first["has_photo"] and "/media/properties/" in first["cover_url"]
+    second = client.post(f"/properties/{pid}/photo", files={"file": ("q.jpg", b"\xff\xd8two", "image/jpeg")}).json()
+    assert second["cover_url"] != first["cover_url"]
+    media = lambda url: "/media/" + url.split("/media/", 1)[1]
+    assert client.get(media(second["cover_url"])).content == b"\xff\xd8two"
+    assert client.get(media(first["cover_url"])).status_code == 404  # the replaced file is deleted
+    assert client.get("/properties").json()[0]["cover_url"] == second["cover_url"]
+    cleared = client.delete(f"/properties/{pid}/photo").json()
+    assert cleared["has_photo"] is False and cleared["cover_url"] == from_insp
+
+
+def test_photos_are_kept_in_the_database_and_shrunk(client):
+    import io
+    import os
+    from PIL import Image
+    from app.config import settings
+    from app.db import SessionLocal
+    from app.models import StoredFile
+
+    big = io.BytesIO()
+    Image.new("RGB", (4000, 3000), (200, 170, 120)).save(big, "PNG")
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    cover = client.post(f"/properties/{pid}/photo", files={"file": ("big.png", big.getvalue(), "image/png")}).json()["cover_url"]
+    assert cover.endswith(".jpg")
+    key = cover.split("/media/", 1)[1]
+    res = client.get(f"/media/{key}")
+    assert res.status_code == 200 and res.headers["content-type"] == "image/jpeg"
+    assert "immutable" in res.headers["cache-control"]
+    assert Image.open(io.BytesIO(res.content)).size == (1600, 1200)
+    assert not os.path.exists(os.path.join(settings.upload_dir, key))   # nothing on disk to lose on deploy
+
+    insp = client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A"}).json()
+    client.post(f"/inspections/{insp['id']}/photos", files={"file": ("a.png", big.getvalue(), "image/png")})
+    with SessionLocal() as db:
+        assert db.query(StoredFile).count() == 2
+    assert client.delete(f"/properties/{pid}").status_code == 204
+    with SessionLocal() as db:
+        assert db.query(StoredFile).count() == 0                        # deleting the property removes its photos
+    assert client.get(f"/media/{key}").status_code == 404
+    assert client.get("/media/../app/main.py").status_code == 404
+
+
 def test_prices_must_be_above_zero(client, sent):
     pid = client.post("/properties", json=VILLA).json()["id"]
     client.post("/vendors", json={"name": "Shop", "email": "s@example.com", "categories": ["*"]})
@@ -242,5 +303,5 @@ def test_not_needed_items_are_remembered(client, sent):
     rest.append({"catalog_item_id": cl["kettle"]["catalog_item_id"], "present_qty": 0})
     client.post(f"/properties/{pid}/inspections", json={"inspector_name": "C", "submit": True, "items": rest})
     names = [f["name"] for f in client.get(f"/properties/{pid}/findings").json() if f["status"] in ("open", "requested")]
-    assert names == ["Electric kettle"]
+    assert names == ["Electric kettle (1.7 L)"]
     assert cl["key_lockbox"]["catalog_item_id"] in client.get(f"/properties/{pid}").json()["excluded_items"]

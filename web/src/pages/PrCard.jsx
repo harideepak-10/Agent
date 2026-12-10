@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { post } from "../api";
 import { STAFF, useAuth } from "../auth";
+import Icon from "../icons";
 import { Field, formToObject, Modal, money, PR_LABEL, PrChip, qty, useModal, useToast, when, words } from "../ui";
 
 const TRACK = [["confirmed", "Confirmed"], ["dispatched", "Dispatched"], ["delivered", "Delivered"], ["installed", "Installed"]];
@@ -182,11 +183,12 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
         <thead><tr><th>Item</th><th className="num">Qty</th><th className="num">Catalog price</th>{quoted && <th className="num">{online ? "Online" : "Vendor's price"}</th>}</tr></thead>
         <tbody>{pr.lines.map((l) => (
           <tr key={l.id}>
-            <td>{l.buy_url ? <a href={l.buy_url} target="_blank" rel="noopener noreferrer">{l.name} on {l.buy_store || "the store"}</a> : l.name}
+            <td>{l.name}{online && l.buy_url && <div><a href={l.buy_url} target="_blank" rel="noopener noreferrer" className="product">
+                {l.note || "View product"} on {l.buy_store || "the store"} <Icon name="external" size={12} /></a></div>}
               {!online && l.available === true && <> <span className="chip ok">Accepted</span></>}
               {!online && l.available === null && pr.status === "sent" && <> <span className="chip wait">Waiting</span></>}
               {l.available === false && <> <span className="chip bad">{l.note === "Supplied by another vendor" ? "Taken by another vendor" : l.note === "Another supplier was chosen" ? "Cheaper elsewhere" : "Can't supply"}</span></>}
-              {l.note && online && <div className="muted">{l.note}</div>}</td>
+</td>
             <td className="num">{qty(l.qty)} {l.unit}</td>
             <td className="num">{money(l.qty * l.unit_price_estimate, cur)}</td>
             {quoted && <td className="num">{l.unit_price_quoted !== null ? money(l.qty * l.unit_price_quoted, cur) : "—"}</td>}

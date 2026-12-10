@@ -46,7 +46,7 @@ def test_refresh_tracks_online_order_to_delivered(client, sent, monkeypatch):
     pr = client.post(f"/purchase-requests/{pr['id']}/track").json()
     assert pr["status"] == "delivered" and state["created"] == 1          # registered once, then fetched by id
     findings = client.get(f"/properties/{pid}/findings").json()
-    assert next(f for f in findings if f["name"] == "Electric kettle")["status"] == "delivered"
+    assert next(f for f in findings if f["name"] == "Electric kettle (1.7 L)")["status"] == "delivered"
 
 
 def test_refresh_all_background(client, sent, monkeypatch):

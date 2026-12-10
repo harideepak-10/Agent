@@ -10,32 +10,72 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, Response
+from sqlalchemy.orm import Session
 
 from . import migrations
 from .catalog import seed_catalog
 from .config import settings
-from .db import Base, SessionLocal, engine
+from .db import SessionLocal, engine, get_db
 from .llm import get_llm
-from .routers import accounts, catalog, findings, inspections, properties, purchasing, vendor_portal, vendors
+from .models import StoredFile
+from .routers import (accounts, catalog, findings, inspections, notifications, onboarding, order_docs, owner_portal, properties,
+                      purchasing, reports, system, vendor_portal, vendors)
 
 logging.basicConfig(level=logging.INFO)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    Base.metadata.create_all(engine)
-    migrations.run(engine)
+    migrations.run(engine)          # creates or updates the tables (alembic/versions)
     with SessionLocal() as db:
         seed_catalog(db)
         accounts.ensure_admin(db)
     os.makedirs(settings.upload_dir, exist_ok=True)
-    task = asyncio.create_task(_tracking_loop()) if settings.aftership_api_key else None
+    tasks = [asyncio.create_task(_tracking_loop())] if settings.aftership_api_key else []
+    if settings.reminder_check_minutes > 0:
+        tasks.append(asyncio.create_task(_reminder_loop()))
+    if settings.keep_awake_minutes > 0:
+        tasks.append(asyncio.create_task(_keep_awake_loop()))
     yield
-    if task:
+    for task in tasks:
         task.cancel()
+
+
+async def _reminder_loop():
+    """Reminders, re-inspections and team emails (services/reminders.py)."""
+    from .services import reminders
+
+    def run():
+        with SessionLocal() as db:
+            done = reminders.run(db)
+            db.commit()
+            return done
+    await asyncio.sleep(60)          # let start-up finish first
+    while True:
+        try:
+            done = await asyncio.to_thread(run)
+            if any(done.values()):
+                logging.getLogger(__name__).info("reminders: %s", done)
+        except Exception:     # keep the loop alive
+            logging.getLogger(__name__).exception("reminders failed")
+        await asyncio.sleep(max(settings.reminder_check_minutes, 1) * 60)
+
+
+async def _keep_awake_loop():
+    """Call our own public address now and then so free hosting doesn't put the API to sleep.
+    It has to go through the public URL: the host only counts requests that come in from outside."""
+    import httpx
+    url = f"{settings.public_base_url}/health"
+    while True:
+        await asyncio.sleep(max(settings.keep_awake_minutes, 1) * 60)
+        try:
+            async with httpx.AsyncClient(timeout=30) as c:
+                await c.get(url)
+        except Exception as e:   # a missed ping only means we might nap; never crash the app
+            logging.getLogger(__name__).info("keep-awake ping failed: %s", e)
 
 
 async def _tracking_loop():
@@ -67,11 +107,22 @@ app = FastAPI(
 app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins, allow_methods=["*"], allow_headers=["*"])
 
 for r in (accounts.router, properties.router, catalog.router, inspections.router, findings.router, vendors.router,
-          purchasing.router, purchasing.webhooks, vendor_portal.router):
+          purchasing.router, purchasing.webhooks, vendor_portal.router, system.router, notifications.router,
+          owner_portal.router, reports.router, order_docs.router, onboarding.router):
     app.include_router(r)
 
-os.makedirs(settings.upload_dir, exist_ok=True)
-app.mount("/media", StaticFiles(directory=settings.upload_dir), name="media")
+@app.get("/media/{key:path}", include_in_schema=False)
+def media_file(key: str, db: Session = Depends(get_db)):
+    """Uploaded photos. Stored in the database; older ones may still be on disk in UPLOAD_DIR."""
+    f = db.get(StoredFile, key)
+    headers = {"Cache-Control": "public, max-age=31536000, immutable"}   # keys are unique, so never change
+    if f:
+        return Response(f.data, media_type=f.content_type, headers=headers)
+    root = os.path.realpath(settings.upload_dir)
+    path = os.path.realpath(os.path.join(root, key))
+    if path.startswith(root + os.sep) and os.path.isfile(path):
+        return FileResponse(path, headers=headers)
+    raise HTTPException(404, "Photo not found")
 
 
 @app.get("/health", tags=["System"])

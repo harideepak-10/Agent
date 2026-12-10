@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import Icon from "./icons";
 
 // ---------------------------------------------------------------- formatting
 
@@ -10,6 +11,45 @@ export function money(n, cur = "INR") {
   if (n === null || n === undefined) return "—";
   try { return new Intl.NumberFormat(undefined, { style: "currency", currency: cur, maximumFractionDigits: 0 }).format(n); }
   catch { return `${cur} ${Math.round(n)}`; }
+}
+
+/** "3 hours ago", "yesterday", "12 Mar" */
+export function ago(iso) {
+  if (!iso) return "";
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  if (s < 172800) return "yesterday";
+  if (s < 604800) return `${Math.floor(s / 86400)} days ago`;
+  return new Date(iso).toLocaleDateString([], { day: "numeric", month: "short" });
+}
+export const initials = (name) => String(name || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+
+// ---------------------------------------------------------------- property cover
+
+const TONES = [["#EFE4D2", "#E2D3BB"], ["#E5E8E1", "#D3D9CF"], ["#F0E1D8", "#E0CBBD"], ["#E7E3EC", "#D5CFDD"], ["#EEE8D3", "#DDD4B6"], ["#E1E7EC", "#CDD6DE"]];
+const hash = (s) => [...String(s)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+
+/** The property's newest inspection photo, or a drawn placeholder in a tone picked from its code. */
+export function Cover({ p, className = "" }) {
+  const [failed, setFailed] = useState(false);
+  if (p.cover_url && !failed) {
+    return <div className={`cover ${className}`}><img src={p.cover_url} alt="" loading="lazy" onError={() => setFailed(true)} /></div>;
+  }
+  const [a, b] = TONES[hash(p.code || p.name) % TONES.length];
+  return (
+    <div className={`cover art ${className}`} style={{ background: `radial-gradient(120% 90% at 20% 10%, ${a}, ${b})` }}>
+      <svg viewBox="0 0 200 120" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <g fill="none" stroke="rgba(140,110,60,.35)" strokeWidth=".6">
+          <path d="M40 120V62l40-30 40 30v58M80 32v-8h10v15M64 120V88h32v32M58 70h12v10H58zM90 70h12v10H90z" />
+          <path d="M120 120V78l28-20 28 20v42M138 120v-22h20v22" />
+          <path d="M0 120h200" />
+        </g>
+      </svg>
+      <span className="mono">{initials(p.name)}</span>
+    </div>
+  );
 }
 
 // ---------------------------------------------------------------- data loading
@@ -59,7 +99,7 @@ export function Modal({ title, text, children, onClose, onSubmit, ok = "Save", d
   useEffect(() => {
     const d = ref.current;
     d.showModal();
-    d.querySelector("input:not([type=hidden]), select, textarea")?.focus();
+    d.querySelector("input:not([type=hidden]):not([type=file]), select, textarea")?.focus();
     const close = () => onClose();
     d.addEventListener("close", close);
     return () => d.removeEventListener("close", close);
@@ -105,10 +145,25 @@ export function Field({ label, name, type = "text", value, required, placeholder
     input = <select name={name} defaultValue={value ?? ""} required={required}>{options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>;
   } else if (type === "textarea") {
     input = <textarea name={name} rows={rows} defaultValue={value ?? ""} placeholder={placeholder} required={required} />;
+  } else if (type === "password") {
+    input = <PasswordInput name={name} placeholder={placeholder} required={required} minLength={min} autoComplete="new-password" />;
   } else {
     input = <input name={name} type={type} defaultValue={value ?? ""} placeholder={placeholder} required={required} step={step} min={min} />;
   }
   return <label className={`field ${wide ? "wide" : ""}`}>{label}{input}{hint && <span className="muted">{hint}</span>}</label>;
+}
+/** Password box with a button to show or hide what was typed. */
+export function PasswordInput(props) {
+  const [shown, setShown] = useState(false);
+  return (
+    <span className="pw">
+      <input {...props} type={shown ? "text" : "password"} />
+      <button type="button" className="pw-toggle" onClick={() => setShown((s) => !s)}
+        aria-label={shown ? "Hide password" : "Show password"} aria-pressed={shown} title={shown ? "Hide password" : "Show password"}>
+        <Icon name={shown ? "eye-off" : "eye"} size={18} />
+      </button>
+    </span>
+  );
 }
 export const Check = ({ name, label, checked }) => (
   <label className="check"><input type="checkbox" name={name} defaultChecked={checked} />{label}</label>
@@ -138,6 +193,17 @@ export const STAGE_NOTE = {
   awaiting_install: "Items have been delivered. Mark them installed once they're set up.",
   ready: "Everything on the checklist is in place.",
 };
+export const stageIndex = (stage) => Math.max(0, STAGES.findIndex(([k]) => k === stage));
+export const stageLabel = (stage) => (STAGES.find(([k]) => k === stage) || [stage, words(stage)])[1];
+/** Thin progress line: how far along the six stages a property is. */
+export function StageBar({ stage }) {
+  const i = stageIndex(stage);
+  return (
+    <div className="stagebar" aria-label={`${stageLabel(stage)}, step ${i + 1} of ${STAGES.length}`}>
+      {STAGES.map(([k], j) => <i key={k} className={j < i || stage === "ready" ? "on" : j === i ? "now" : ""} />)}
+    </div>
+  );
+}
 export function StageChip({ stage }) {
   const cls = { ready: "done", in_transit: "move", awaiting_install: "move", purchasing: "wait", gaps_found: "bad" }[stage] || "";
   return <span className={`chip ${cls}`}>{(STAGES.find(([k]) => k === stage) || [stage, words(stage)])[1]}</span>;

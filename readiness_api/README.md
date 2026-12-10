@@ -66,6 +66,8 @@ Account endpoints: `POST /auth/login` · `GET /auth/me` · `POST /auth/password`
 | Vendors | `GET/POST /vendors` · `GET/PATCH/DELETE /vendors/{id}` |
 | Purchasing | `GET /purchase-requests` · `POST /properties/{id}/purchase-requests` · `POST /properties/{id}/purchase-requests/auto` · `GET /purchase-requests/{id}` · `POST …/approve` · `…/reject` · `…/cancel` · `…/resend` · `…/quote` · `…/status` · `…/refresh` |
 | Vendor link | `GET /vendor/r/{token}` (page) · `GET …/data` · `POST …/quote` · `POST …/status` |
+| Reports | `GET /reports/summary` · `GET /reports/vendors` · `GET /reports/purchases.csv` |
+| Owner link | `POST/DELETE /properties/{id}/owner-link` · `GET /owner/p/{token}` (page) · `GET …/data` |
 | Webhook | `POST /webhooks/store` (header `X-Webhook-Secret`) |
 
 Full interactive docs: `/docs`.
@@ -95,6 +97,12 @@ curl "$API/purchase-requests?property_id=1&status=pending_approval" -H "$AUTH"
 curl -X POST $API/purchase-requests/1/approve -H "$AUTH" -H "Content-Type: application/json" -d '{"approved_by":"Deepak"}'
 ```
 
+## Connections
+
+Step-by-step setup for AI, email, WhatsApp and courier tracking is in
+[SETUP-CONNECTIONS.md](../SETUP-CONNECTIONS.md). The API can also report what's switched on and send a test
+(`GET /system/connections`, `POST /system/connections/{key}/test`, admin only).
+
 ## Buying channels
 
 **Vendor by email / WhatsApp** — set the SMTP and/or WhatsApp variables. The vendor gets the item list and a private
@@ -111,6 +119,50 @@ name, request number, link).
 
 With `ANTHROPIC_API_KEY` (or Groq) set, the analysis also reads inspector notes and adds items the checklist
 doesn't cover (e.g. "torn curtain") plus a short summary. Without a key the checklist rules still work.
+With Anthropic, it also looks at the inspection photos (up to `AI_PHOTO_LIMIT`, default 8) and adds things it can
+clearly see, such as stains, tears or breakage, naming the photo in the item's note. Groq reads the notes only.
+
+## Notifications and reminders
+
+The bell in the web app shows what the agent did and what needs someone. Purchase events (a vendor replied or
+can't supply, a send failed, an order is on the way or delivered) and finished inspections become notifications;
+things the team did themselves don't. Inspectors only see the ones for everyone (guest-ready, inspection due).
+API: `GET /notifications`, `GET /notifications/unread`, `POST /notifications/seen`.
+
+Every `REMINDER_CHECK_MINUTES` (15) the API also:
+
+| What | When | Setting |
+|---|---|---|
+| Reminds the team about a plan waiting for approval | after 24 hours | `APPROVAL_REMINDER_HOURS` |
+| Sends a vendor who hasn't replied one reminder | halfway to the reply time, or after 24 hours for fixed prices | `VENDOR_REMINDER_HOURS` |
+| Tells the team to pick suppliers | when best-price replies close | `VENDOR_REPLY_HOURS` |
+| Reminds the team to install delivered items | after 2 days | `INSTALL_REMINDER_DAYS` |
+| Says a ready property is due for inspection | 90 days after the last one (per property: *Inspect again every*) | `REINSPECT_EVERY_DAYS` (0 = off) |
+
+Each reminder goes out once. With email set up, approvals, vendor replies, problems, deliveries and inspections
+due are also emailed to admins and managers (`NOTIFY_TEAM_BY_EMAIL=false` to stop; links use `APP_URL`, which
+defaults to the first `ALLOWED_ORIGINS` entry). Admins can run the check at once with `POST /system/reminders/run`.
+
+## Reports
+
+Admins and managers get a **Reports** page: money spent per month, by category and by property, how much was saved
+against catalog prices, what's waiting to be ordered, and the typical days from first inspection to guest-ready.
+Each vendor has a scorecard (replies, reply time, orders won, price against catalog, delivery time), also shown on
+the Vendors page. API: `GET /reports/summary?months=12`, `GET /reports/vendors`, `GET /reports/purchases.csv`
+(every ordered line, for a spreadsheet).
+
+## Owner link
+
+On a property page, **Share with owner** makes a private link (`/owner/p/{token}`) the owner can open without
+signing in. It shows the progress steps, what's still to do, last and next inspection, money spent and recent
+inspection photos, but never which vendors are used. The link can be emailed to the owner, copied, or turned off
+(`POST` / `DELETE /properties/{id}/owner-link`).
+
+## Install on a phone, and offline
+
+The web app is installable (Add to Home Screen) and caches itself plus the last data it loaded, so pages still open
+with a weak signal; a banner says when you're offline. An inspection in progress is saved on the device as you go
+and comes back if the page is closed (photos have to be added again). Sending still needs a connection.
 
 ## Run locally
 
@@ -133,7 +185,26 @@ pytest -q
 
 ## Production notes
 
-- Use Postgres (`DATABASE_URL`). Tables are created on start-up; add Alembic before changing columns later.
+- Use Postgres (`DATABASE_URL`). Tables are created and updated on start-up by the Alembic migrations in
+  `alembic/versions/` (see *Changing the database* below). Databases from before Alembic are upgraded automatically.
+- Render's free plan puts the API to sleep after 15 idle minutes, and the first request then takes about a minute.
+  `KEEP_AWAKE_MINUTES=10` (set in `render.yaml`) makes the API call its own `/health` so it stays awake, and
+  `.github/workflows/keep-awake.yml` wakes it every 14 minutes in case it fell asleep anyway. One always-on
+  service fits in Render's 750 free hours a month. A paid plan doesn't sleep; then set `KEEP_AWAKE_MINUTES=0`.
 - Set `JWT_SECRET` to a long random value and change the admin password after first sign-in.
-- Photos are stored in `UPLOAD_DIR`; on Render's free plan that disk resets on deploy. Use a Render disk or S3.
+- Photos are shrunk to at most 1600 px (JPEG) and kept in the database (`stored_files`), so they survive deploys
+  on hosts whose disk resets (like Render's free plan). Each photo is about 200–400 KB; served at `/media/{key}`.
 - Catalog prices are estimates. Update them with `PATCH /catalog/{id}` to match your suppliers.
+
+## Changing the database
+
+After changing `app/models.py`, make a migration and commit it with the change:
+
+```bash
+cd readiness_api
+alembic revision --autogenerate -m "add vendor rating"
+```
+
+Read the new file in `alembic/versions/` first. Autogenerate can't tell a rename from a drop-and-add, and it
+doesn't add new values to an existing Postgres enum; write those steps by hand. The app applies new migrations
+when it starts, so a deploy is all it takes. `pytest` fails if the models and the migrations don't match.

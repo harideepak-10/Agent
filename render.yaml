@@ -39,11 +39,16 @@ services:
       - key: ANTHROPIC_API_KEY
         sync: false
       - key: UPLOAD_DIR
+        value: /tmp/uploads           # only for photos from older versions; new photos are kept in the database
         value: /tmp/uploads
       - key: PRICING_MODE
         value: best_price
       - key: VENDOR_REPLY_HOURS
         value: "24"
+      - key: AFTERSHIP_API_KEY        # courier tracking for online orders (aftership.com)
+        sync: false
+      - key: KEEP_AWAKE_MINUTES       # free plan sleeps after 15 idle minutes; the API pings itself this often
+        value: "10"
 
   # ---------- Demo web app (earlier UI) ----------
   - type: web
