@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { del, get, patch, post } from "../api";
+import { del, get, patch, post, upload } from "../api";
 import Icon from "../icons";
 import { Field, formToObject, Loading, Modal, money, qty, useLoad, useModal, useToast, words } from "../ui";
 
@@ -25,6 +25,24 @@ export default function Catalog() {
       onSubmit={async () => { await del(`/catalog/${i.id}`); toast(`${i.name} deleted`); reload(); }} />
   ));
 
+  const importList = () => open((close) => (
+    <Modal title="Import the master item list" ok="Import" onClose={close}
+      text="Upload a CSV with these columns: name, category, price, rule, qty, store, link, item_type, decor. Items with the same name are updated."
+      onSubmit={async (fd) => {
+        const file = fd.get("file");
+        if (!file || !file.size) throw new Error("Choose a CSV file first");
+        const body = new FormData();
+        body.append("file", file);
+        const res = await upload(`/catalog/import?replace=${fd.has("replace")}`, body);
+        toast(`Imported: ${res.created} new, ${res.updated} updated${res.errors?.length ? `, ${res.errors.length} row(s) skipped. ${res.errors[0]}` : ""}`,
+          res.errors?.length ? "error" : "");
+        reload();
+      }}>
+      <label className="field wide">CSV file<input type="file" name="file" accept=".csv,text/csv" required /></label>
+      <label className="check"><input type="checkbox" name="replace" />Replace the whole list (items that aren't in the file are hidden)</label>
+    </Modal>
+  ));
+
   const form = (i = {}) => open((close) => (
     <Modal title={i.id ? `Edit ${i.name}` : "Add a catalog item"} ok="Save" wide onClose={close}
       onSubmit={async (fd) => {
@@ -44,7 +62,7 @@ export default function Catalog() {
         <Field name="unit_price_estimate" label="Price each (what vendors are asked to supply it at)" type="number" min={0.01} step="0.01" value={i.unit_price_estimate || ""} required />
         <Field name="search_name" label="Search online as (optional)" value={i.search_name} wide
           placeholder="e.g. Prestige PKOSS 1.5L electric kettle"
-          hint="Brand or exact product the agent looks for on Amazon and Flipkart. Leave empty to search by the item name." />
+          hint="Brand or exact product the agent looks for in the online shops. Leave empty to search by the item name." />
         <Field name="store_sku" label="Online store SKU" value={i.store_sku} />
         <Field name="description" label="Description" type="textarea" value={i.description} wide />
       </div>
@@ -55,7 +73,8 @@ export default function Catalog() {
     <>
       <div className="page-head">
         <div><p className="eyebrow">Setup</p><h1>Catalog</h1><p className="muted">What every guest-ready property needs. Quantities scale with each property's size.</p></div>
-        <div className="actions"><button className="btn primary" onClick={() => form()}><Icon name="plus" size={16} />Add item</button></div>
+        <div className="actions"><button className="btn ghost" onClick={importList}>Import list</button>
+          <button className="btn primary" onClick={() => form()}><Icon name="plus" size={16} />Add item</button></div>
       </div>
       {!data ? <Loading error={error} retry={reload} /> : <>
         <div className="filters">

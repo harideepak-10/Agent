@@ -8,6 +8,8 @@ import {
 import Comparison, { groupRequests } from "./Comparison";
 import { useState } from "react";
 import ProductInput from "../ProductInput";
+import Onboarding from "./Onboarding";
+import OrderDocument from "./OrderDocument";
 import PrCard from "./PrCard";
 import PropertyFields, { propertyBody, savePropertyPhoto } from "./PropertyFields";
 
@@ -46,7 +48,7 @@ export default function PropertyDetail() {
   const pastInspections = inspections.slice(1);
   const historyCount = pastOrders.length + pastInspections.length;
   const tabs = [["overview", "Overview"], ["findings", "Needs buying", openF.length], ["purchases", "Purchases", currentOrders.length],
-    ["inspections", "Inspection"], ["history", "History", historyCount], ...(staff ? [["details", "Details"]] : [])];
+    ["inspections", "Inspection"], ["history", "History", historyCount], ...(staff ? [["onboarding", "Onboarding"], ["record", "Order record"], ["details", "Details"]] : [])];
 
   const autoRequests = async () => {
     try {
@@ -243,6 +245,9 @@ export default function PropertyDetail() {
                 </details>))}
             </section>}
           </> : <div className="panel empty">Nothing here yet. Finished orders and earlier inspections will show here.</div>)}
+
+          {tab === "onboarding" && staff && <Onboarding propertyId={id} staff={staff} />}
+          {tab === "record" && staff && <OrderDocument propertyId={id} code={p.code} staff={staff} />}
 
           {tab === "details" && staff && (
             <form className="panel" onSubmit={async (e) => {

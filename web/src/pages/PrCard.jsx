@@ -3,6 +3,7 @@ import { post } from "../api";
 import { STAFF, useAuth } from "../auth";
 import Icon from "../icons";
 import { Field, formToObject, Modal, money, PR_LABEL, PrChip, qty, useModal, useToast, when, words } from "../ui";
+import { AdminNote, ApprovalHistory, FlagChips, Shipments } from "./PlanChecks";
 
 const TRACK = [["confirmed", "Confirmed"], ["dispatched", "Dispatched"], ["delivered", "Delivered"], ["installed", "Installed"]];
 const NEXT = { confirmed: ["dispatched", "delivered"], dispatched: ["delivered"] };
@@ -12,6 +13,8 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
   const toast = useToast();
   const [modal, open] = useModal();
   const staff = can(...STAFF);
+  const isAdmin = can("admin");
+  const needsAdmin = pr.requires_admin && !isAdmin;       // above the approval limit: only an admin can approve
   const cur = pr.currency;
   const reached = new Set(pr.events.map((e) => e.status));
   const at = (s) => pr.events.filter((e) => e.status === s).pop()?.at;
@@ -22,7 +25,7 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
 
   const approve = () => {
     const how = pr.channel === "online_store" && !online ? "This places the order with the online store."
-      : "The agent first checks Amazon and Flipkart. Items there at the same or a lower price are listed for you to buy online. "
+      : "The agent first checks the online shops for this property's country. Items there at the same or a lower price are listed for you to buy online. "
         + `The rest go to ${pr.vendor_name}${pr.vendor_email ? ` (${pr.vendor_email})` : ""} at these catalog prices.`;
     open((close) => (
       <Modal title={`Approve ${pr.number}?`} text={how} ok="Approve" onClose={close}
@@ -131,7 +134,9 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
       onSubmit={async () => { await post(`/purchase-requests/${pr.id}/status`, { status: "installed" }); done("Marked installed"); }} />
   ));
 
-  const B = ({ onClick, children, kind = "ghost" }) => <button className={`btn ${kind} sm`} onClick={onClick}>{children}</button>;
+  const B = ({ onClick, children, kind = "ghost", disabled = false }) => (
+    <button className={`btn ${kind} sm`} onClick={onClick} disabled={disabled} title={disabled ? "Only an admin can approve this" : undefined}>{children}</button>
+  );
   const refreshTracking = () => run(async () => {
     const o = await post(`/purchase-requests/${pr.id}/track`);
     done(o.status !== pr.status ? `Now ${PR_LABEL[o.status].toLowerCase()}` : "Tracking updated");
@@ -143,8 +148,8 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
     dispatched: <>{trackBtn}<B kind="primary" onClick={status}>Update delivery</B></>,
     delivered: <B kind="primary" onClick={install}>Mark installed</B>,
   } : {
-    pending_approval: <><B kind="primary" onClick={approve}>Approve</B><B kind="danger" onClick={() => rejectOrCancel("reject")}>Reject</B></>,
-    quote_review: <><B kind="primary" onClick={confirm}>Confirm order</B><B kind="danger" onClick={decline}>Decline</B></>,
+    pending_approval: <><B kind="primary" disabled={needsAdmin} onClick={approve}>Approve</B><B kind="danger" onClick={() => rejectOrCancel("reject")}>Reject</B></>,
+    quote_review: <><B kind="primary" disabled={needsAdmin} onClick={confirm}>Confirm order</B><B kind="danger" onClick={decline}>Decline</B></>,
     approved: <><B kind="primary" onClick={() => run(async () => { const o = await post(`/purchase-requests/${pr.id}/resend`, {}); done(o.status === "sent" ? "Sent to vendor" : "Still couldn't send. Check the email/WhatsApp settings."); })}>Send again</B>
       {openLines.length > 0 && <B onClick={accept}>Record vendor's reply</B>}<B kind="danger" onClick={() => rejectOrCancel("cancel")}>Cancel</B></>,
     sent: <>{openLines.length > 0 && <B onClick={accept}>Record vendor's reply</B>}<B kind="danger" onClick={() => rejectOrCancel("cancel")}>Cancel</B></>,
@@ -170,10 +175,12 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
             {showProperty && <> · <Link to={`/properties/${pr.property_id}`}>View property</Link></>}
           </div>
           {pr.tracking_status && <div className="track-line">{pr.tracking_status}
-            {pr.tracking_checked_at && <span className="muted"> · checked {new Date(pr.tracking_checked_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</span>}</div>}
+            {pr.tracking_checked_at && <span className="muted"> · checked {new Date(pr.tracking_checked_at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</span>}</div>}
         </div>
         <PrChip status={pr.status} online={online} />
       </div>
+      <AdminNote pr={pr} isAdmin={isAdmin} />
+      {pr.rejection_reason && ["rejected", "cancelled"].includes(pr.status) && <p className="muted">Reason: {pr.rejection_reason}</p>}
 
       {["confirmed", "dispatched", "delivered", "installed"].includes(pr.status) && (
         <ol className="track">{TRACK.map(([k, l]) => <li key={k} className={reached.has(k) ? "on" : ""}><b>{l}</b>{reached.has(k) && when(at(k))}</li>)}</ol>
@@ -183,7 +190,7 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
         <thead><tr><th>Item</th><th className="num">Qty</th><th className="num">Catalog price</th>{quoted && <th className="num">{online ? "Online" : "Vendor's price"}</th>}</tr></thead>
         <tbody>{pr.lines.map((l) => (
           <tr key={l.id}>
-            <td>{l.name}{online && l.buy_url && <div><a href={l.buy_url} target="_blank" rel="noopener noreferrer" className="product">
+            <td>{l.name}<FlagChips flags={l.flags} />{online && l.buy_url && <div><a href={l.buy_url} target="_blank" rel="noopener noreferrer" className="product">
                 {l.note || "View product"} on {l.buy_store || "the store"} <Icon name="external" size={12} /></a></div>}
               {!online && l.available === true && <> <span className="chip ok">Accepted</span></>}
               {!online && l.available === null && pr.status === "sent" && <> <span className="chip wait">Waiting</span></>}
@@ -199,6 +206,8 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
       </table></div>
       {pr.vendor_note && <p className="muted">Vendor: {pr.vendor_note}</p>}
 
+      {["confirmed", "dispatched", "delivered", "installed"].includes(pr.status) && <Shipments pr={pr} staff={staff} onChange={onChange} />}
+
       <div className="pr-foot">
         {staff && pr.channel !== "online_store" && !online && pr.status !== "pending_approval" ? (
           <span className="link-row">Vendor link <code>{pr.vendor_link}</code>
@@ -207,6 +216,7 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
         <div className="pr-actions">{actions}</div>
       </div>
 
+      <ApprovalHistory prId={pr.id} />
       <details className="events"><summary>History ({pr.events.length})</summary>
         <ol>{pr.events.map((e, i) => <li key={i}><strong>{words(e.status)}</strong> · {when(e.at)} · {e.actor}{e.note && ` · ${e.note}`}</li>)}</ol>
       </details>

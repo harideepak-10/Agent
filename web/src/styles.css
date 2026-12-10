@@ -638,3 +638,53 @@ tr.off td { color: var(--faint); }
 a.product, span.product { display: inline-block; max-width: 240px; font-size: .76rem; line-height: 1.35; color: var(--gold-d); text-align: inherit; }
 .online-prices .product { text-align: right; max-width: 220px; white-space: normal; }
 a.product svg { vertical-align: -1px; display: inline; }
+
+/* ---- onboarding checklist, gap report, shipments, order record (added) ---- */
+.ob-bar { height: 8px; border-radius: 99px; background: var(--raise); overflow: hidden; margin: 6px 0 12px; }
+.ob-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--gold2), var(--gold)); border-radius: 99px; transition: width .4s var(--ease); }
+.ob-list { list-style: none; margin: 14px 0 0; padding: 0; }
+.ob-step { display: flex; gap: 14px; align-items: flex-start; padding: 14px 0; border-top: 1px solid var(--line); }
+.ob-step:first-child { border-top: 0; }
+.ob-num { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font: 500 .8rem var(--body); font-style: normal; background: var(--raise); color: var(--muted); }
+.ob-step.done .ob-num { background: var(--green-t); color: var(--green); }
+.ob-step.in_progress .ob-num { background: var(--blue-t); color: var(--blue); }
+.ob-step.blocked .ob-num, .ob-step.late .ob-num { background: var(--red-t); color: var(--red); }
+.ob-step.skipped { opacity: .6; }
+.ob-body { flex: 1; min-width: 0; }
+.ob-title { color: var(--ink); line-height: 1.35; }
+.ob-step.done .ob-title { color: var(--muted); }
+.ob-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: .82rem; color: var(--muted); margin-top: 3px; }
+.ob-meta .due { color: var(--red); font-weight: 500; }
+.ob-side { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.ob-actions { display: inline-flex; gap: 6px; }
+@media (max-width: 640px) { .ob-step { flex-wrap: wrap; } .ob-side { flex-direction: row; align-items: center; width: 100%; justify-content: space-between; padding-left: 42px; } }
+
+.flags { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 8px; vertical-align: middle; }
+.flags .chip { font-size: .66rem; padding: 2px 8px; }
+
+.gap { border: 1px solid var(--line2); border-radius: var(--r-sm); background: var(--bg2); padding: 12px 16px; margin: 12px 0; font-size: .9rem; }
+.gap.ok { border-color: rgba(61,122,80,.35); background: var(--green-t); }
+.gap.warn { border-color: rgba(196,140,40,.4); background: rgba(196,140,40,.08); }
+.gap.block { border-color: rgba(176,68,58,.4); background: var(--red-t); }
+.gap-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.gap-head strong { display: inline-flex; align-items: center; gap: 6px; }
+.gap-block { color: var(--red); margin: 8px 0 0; }
+.gap ul { margin: 4px 0 8px; padding-left: 20px; }
+.gap-note { display: flex; align-items: center; gap: 6px; font-size: .86rem; margin: 10px 0; color: var(--gold-d); }
+.gap-note.block { color: var(--red); }
+
+.approvals { list-style: none; margin: 8px 0 0; padding: 0; color: var(--text); }
+.approvals li { padding: 6px 0; border-top: 1px solid var(--line); }
+.approvals li:first-child { border-top: 0; }
+
+.ship { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
+.ship-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.ship-head strong { display: inline-flex; align-items: center; gap: 6px; }
+.ship-row { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--line); font-size: .9rem; flex-wrap: wrap; }
+.ship-row:first-of-type { border-top: 0; }
+
+.cart { border: 1px solid var(--line2); border-radius: var(--r-sm); padding: 12px 16px; margin-top: 12px; background: var(--bg2); }
+.cart-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cart-head .btn { margin-left: auto; }
+ul.plain { margin: 6px 0 0; padding-left: 18px; }
+ul.plain li { margin-bottom: 3px; }

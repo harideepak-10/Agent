@@ -27,9 +27,9 @@ export default function Vendors() {
         <Field name="contact_name" label="Contact person" value={v.contact_name} />
         <Field name="channel" label="Send requests by" value={v.channel || "email"} options={CHANNELS} />
         <Field name="email" label="Email" type="email" value={v.email} />
-        <Field name="whatsapp" label="WhatsApp number" value={v.whatsapp} placeholder="+919876543210" />
+        <Field name="whatsapp" label="WhatsApp number" value={v.whatsapp} placeholder="+14165550123" />
         <Field name="priority" label="Priority (1 = first choice)" type="number" min={1} value={v.priority ?? 100} />
-        <Field name="cities" label="Cities served (comma separated, leave empty for everywhere)" value={(v.cities || []).join(", ")} wide placeholder="Goa, Mumbai" />
+        <Field name="cities" label="Cities served (comma separated, leave empty for everywhere)" value={(v.cities || []).join(", ")} wide placeholder="Toronto, Mumbai" />
         <div><Check name="active" label="Active" checked={v.active ?? true} /></div>
         <Field name="notes" label="Notes" type="textarea" value={v.notes} wide />
       </div>
