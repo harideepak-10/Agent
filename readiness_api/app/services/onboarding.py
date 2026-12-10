@@ -3,15 +3,24 @@ From signed agreement to live listing: the 12 steps every property goes through,
 and a status, so nothing is forgotten.
 
 - create_steps(): gives a property its 12 steps (safe to run again; it only adds what is missing).
+- auto_start(): what happens when a property is added: the steps are created and "Agreement signed" is ticked.
+- backfill(): the same for every property that has no checklist yet (properties added before this existed).
 - progress(): the steps with overdue flags, a percentage and the next step to do.
 - update_step(): change a step's status, owner, due date or notes. "Go live" can't be marked done while any
   earlier step is still open.
-- sync_from_system(): steps the app can see for itself are ticked off: "Property inspection" once an
-  inspection has been submitted, and "Supplies and furnishing kit" once the property is ready.
+- sync_from_system(): steps the app can see for itself move on their own:
+    Property inspection      in progress once a draft exists, done once an inspection is submitted
+    Supplies and kit         in progress once an order is approved, done once the property is ready
+    Setup day                in progress once something is delivered, done once every order is installed
+  A step is never reopened, and one that someone set to blocked or finished is left alone.
+- sync_property() / sync_all(): the same, run when an order changes and every night, so nobody has to open the tab.
 - overdue_steps(): every open step past its due date plus ONBOARDING_OVERDUE_DAYS (used by the reminders).
+
+When a step is finished, the team gets a notification saying what is next and who owns it.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -19,8 +28,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..models import Inspection, OnboardingStep, Property, PropertyStage
+from ..models import Inspection, OnboardingStep, Property, PropertyStage, PRStatus, PurchaseRequest
+from . import notify
 from .procurement import ProcurementError
+
+log = logging.getLogger(__name__)
 
 # key, title, who usually owns it, days after the agreement is signed
 STEPS: list[tuple[str, str, str, int]] = [
@@ -42,6 +54,11 @@ KEYS = [k for k, *_ in STEPS]
 STATUSES = ("todo", "in_progress", "blocked", "done", "skipped")
 FINISHED = ("done", "skipped")
 
+# Orders that are no longer in play, and orders that are approved and moving.
+_DEAD = (PRStatus.rejected, PRStatus.cancelled)
+_MOVING = (PRStatus.approved, PRStatus.sent, PRStatus.quote_review, PRStatus.confirmed, PRStatus.dispatched,
+           PRStatus.delivered, PRStatus.installed)
+
 
 class OnboardingError(ProcurementError):
     pass
@@ -53,6 +70,10 @@ def _now() -> datetime:
 
 def _utc(d: Optional[datetime]) -> Optional[datetime]:
     return d.replace(tzinfo=timezone.utc) if d is not None and d.tzinfo is None else d
+
+
+def _short(step: OnboardingStep) -> str:
+    return step.title.split(":")[0]
 
 
 def create_steps(db: Session, prop: Property, start: Optional[datetime] = None,
@@ -70,26 +91,116 @@ def create_steps(db: Session, prop: Property, start: Optional[datetime] = None,
     return sorted(prop.onboarding_steps, key=lambda s: s.position)
 
 
+def auto_start(db: Session, prop: Property, start: Optional[datetime] = None, force: bool = False) -> bool:
+    """A property was just added: create its checklist and tick "Agreement signed" (it can't exist without one).
+    Does nothing when AUTO_START_ONBOARDING is off (unless force) or the property already has a checklist."""
+    if (not settings.auto_start_onboarding and not force) or prop.onboarding_steps:
+        return False
+    create_steps(db, prop, start)
+    step = next((s for s in prop.onboarding_steps if s.key == "agreement"), None)
+    if step is not None:
+        step.status, step.completed_at, step.completed_by = "done", _now(), "system"
+        step.notes = step.notes or "Property added to the app"
+    db.flush()
+    return True
+
+
 def is_overdue(step: OnboardingStep, now: Optional[datetime] = None) -> bool:
     due = _utc(step.due_date)
     return bool(due and step.status not in FINISHED
                 and (now or _now()) > due + timedelta(days=settings.onboarding_overdue_days))
 
 
-def sync_from_system(db: Session, prop: Property) -> None:
-    """Tick off the steps the app can see for itself. Never reopens a step and never touches finished ones."""
+def _announce_done(db: Session, prop: Property, step: OnboardingStep) -> None:
+    """Tell the team a step is finished and what comes next. Sent once per step."""
+    db.flush()
+    nxt = next((s for s in sorted(prop.onboarding_steps, key=lambda s: s.position)
+                if s.status not in FINISHED), None)
+    if nxt is None:
+        title, body = f"{prop.name}: every onboarding step is done", "The property is ready to go live."
+    else:
+        due = f", due {_utc(nxt.due_date):%d %b}" if nxt.due_date else ""
+        who = f" Owner: {nxt.owner}." if nxt.owner else ""
+        title, body = f"{prop.name}: {_short(step)} is done", f"Next up: {_short(nxt)}{due}.{who}"
+    notify.add(db, "onboarding", title, body, f"/properties/{prop.id}?tab=onboarding", prop.id,
+               key=f"onboarding-done:{step.id}")
+    db.flush()
+
+
+def sync_from_system(db: Session, prop: Property, announce: bool = True) -> list[tuple[str, str]]:
+    """Move on the steps the app can see for itself. Returns what changed as (step key, new status).
+    Never reopens a step; leaves finished and blocked steps alone. announce=False skips the "step done"
+    notifications (used when catching up properties that were added long ago)."""
     steps = {s.key: s for s in prop.onboarding_steps}
+    changed: list[tuple[str, str]] = []
+
+    def start(key: str, note: str) -> None:
+        s = steps.get(key)
+        if s is not None and s.status == "todo":
+            s.status, s.notes = "in_progress", s.notes or note
+            changed.append((key, "in_progress"))
 
     def finish(key: str, note: str) -> None:
         s = steps.get(key)
-        if s is not None and s.status not in FINISHED:
+        if s is not None and s.status not in FINISHED and s.status != "blocked":
             s.status, s.completed_at, s.completed_by, s.notes = "done", _now(), "system", s.notes or note
+            changed.append((key, "done"))
+            if announce:
+                _announce_done(db, prop, s)
 
-    if db.scalar(select(Inspection.id).where(Inspection.property_id == prop.id,
-                                             Inspection.status.in_(("submitted", "analyzed"))).limit(1)):
+    # Inspection
+    states = set(db.scalars(select(Inspection.status).where(Inspection.property_id == prop.id)))
+    if states & {"submitted", "analyzed"}:
         finish("inspection", "Inspection submitted in the app")
+    elif "draft" in states:
+        start("inspection", "Inspection started in the app")
+
+    # Orders
+    live = [p for p in db.scalars(select(PurchaseRequest).where(PurchaseRequest.property_id == prop.id))
+            if p.status not in _DEAD]
+    if any(p.status in _MOVING for p in live):
+        start("supplies", "An order has been approved")
     if prop.stage == PropertyStage.ready:
         finish("supplies", "Property is ready: nothing outstanding")
+    if any(p.status in (PRStatus.delivered, PRStatus.installed) for p in live):
+        start("setup_day", "Goods have arrived")
+    if live and all(p.status == PRStatus.installed for p in live):
+        finish("setup_day", "Everything ordered has been installed")
+    return changed
+
+
+def sync_property(db: Session, prop: Property) -> list[tuple[str, str]]:
+    """sync_from_system for a property that has a checklist, when ONBOARDING_AUTO_SYNC is on.
+    Safe to call from anywhere: it never raises, so it can't break the thing that called it."""
+    if not settings.onboarding_auto_sync or not prop.onboarding_steps:
+        return []
+    try:
+        return sync_from_system(db, prop)
+    except Exception:       # noqa: BLE001 — a checklist hiccup must never block an order
+        log.exception("onboarding sync failed for property %s", prop.id)
+        return []
+
+
+def backfill(db: Session) -> int:
+    """Give every property that has no checklist one: due dates count from the day it was added, "Agreement
+    signed" is ticked, and the steps the app can see for itself are brought up to date without notifying
+    anyone about history. Returns how many properties were started."""
+    n = 0
+    for prop in db.scalars(select(Property).order_by(Property.id)).all():
+        if prop.onboarding_steps:
+            continue
+        if auto_start(db, prop, start=_utc(prop.created_at), force=True):
+            sync_from_system(db, prop, announce=False)
+            n += 1
+    return n
+
+
+def sync_all(db: Session) -> int:
+    """Run the sync for every property whose checklist is still open. Returns how many steps changed."""
+    n = 0
+    for prop in db.scalars(select(Property).join(OnboardingStep).where(OnboardingStep.status.notin_(FINISHED)).distinct()):
+        n += len(sync_property(db, prop))
+    return n
 
 
 def progress(db: Session, prop: Property) -> dict:
@@ -115,6 +226,7 @@ def update_step(db: Session, prop: Property, key: str, actor: str, status: Optio
     step = next((s for s in prop.onboarding_steps if s.key == key), None)
     if step is None:
         raise OnboardingError(f"No step '{key}' on this property. Start the checklist first.")
+    just_finished = False
     if status is not None:
         if status not in STATUSES:
             raise OnboardingError(f"Status must be one of: {', '.join(STATUSES)}")
@@ -124,6 +236,7 @@ def update_step(db: Session, prop: Property, key: str, actor: str, status: Optio
                 raise OnboardingError("Go live needs every other step finished first. Still open: " + "; ".join(open_))
         if status in FINISHED and step.status not in FINISHED:
             step.completed_at, step.completed_by = _now(), actor
+            just_finished = True
         elif status not in FINISHED:
             step.completed_at = step.completed_by = None
         step.status = status
@@ -134,6 +247,8 @@ def update_step(db: Session, prop: Property, key: str, actor: str, status: Optio
     if notes is not None:
         step.notes = notes.strip() or None
     db.flush()
+    if just_finished:
+        _announce_done(db, prop, step)
     return step
 
 
@@ -141,3 +256,4 @@ def overdue_steps(db: Session) -> list[OnboardingStep]:
     now = _now()
     return [s for s in db.scalars(select(OnboardingStep).where(OnboardingStep.status.notin_(FINISHED))
                                   .order_by(OnboardingStep.property_id, OnboardingStep.position)) if is_overdue(s, now)]
+                                  

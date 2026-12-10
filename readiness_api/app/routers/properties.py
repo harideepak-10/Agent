@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import secrets
 from collections import Counter
 from typing import Optional
@@ -21,6 +22,7 @@ from ..schemas import ChecklistLine, PropertyCreate, PropertyOut, PropertyUpdate
 from ..services import reminders, stage
 from .owner_portal import owner_link
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/properties", tags=["Properties"], dependencies=[Depends(anyone)])
 
 
@@ -50,6 +52,18 @@ def _with_covers(db: Session, props: list[Property]) -> list[PropertyOut]:
     return out
 
 
+def _start_onboarding(db: Session, prop: Property) -> None:
+    """Give a new property its onboarding checklist (AUTO_START_ONBOARDING). A problem here is logged and never
+    stops the property from being created."""
+    from ..services import onboarding
+    try:
+        if onboarding.auto_start(db, prop):
+            db.commit()
+    except Exception:           # noqa: BLE001
+        db.rollback()
+        log.exception("could not start onboarding for %s", prop.code)
+
+
 @router.post("", response_model=PropertyOut, status_code=201, dependencies=[Depends(staff)])
 def create_property(body: PropertyCreate, db: Session = Depends(get_db)):
     prop = Property(**body.model_dump(exclude_none=True))
@@ -59,6 +73,7 @@ def create_property(body: PropertyCreate, db: Session = Depends(get_db)):
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, f"A property with code {body.code} already exists")
+    _start_onboarding(db, prop)
     return _with_covers(db, [prop])[0]
 
 
@@ -178,3 +193,4 @@ def readiness(prop: Property = Depends(get_property), db: Session = Depends(get_
         purchase_requests_by_status=dict(Counter(p.status.value for p in prs)),
         estimate_outstanding=round(outstanding, 2), currency=settings.currency,
     )
+    

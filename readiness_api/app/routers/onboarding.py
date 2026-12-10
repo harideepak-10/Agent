@@ -32,6 +32,15 @@ def start(body: OnboardingStartIn | None = None, prop: Property = Depends(get_pr
     return out
 
 
+@router.post("/onboarding/start-all", summary="Give every property that has no checklist one (for properties added "
+             "before this was automatic). Due dates count from the day each was added",
+             dependencies=[Depends(staff)])
+def start_all(db: Session = Depends(get_db)):
+    n = onboarding.backfill(db)
+    db.commit()
+    return {"started": n}
+
+
 @router.patch("/properties/{property_id}/onboarding/{key}", response_model=OnboardingOut,
               summary="Change a step: status, owner, due date or notes. Go live needs every other step finished")
 def update(key: str, body: OnboardingUpdateIn, prop: Property = Depends(get_property), db: Session = Depends(get_db),
@@ -50,3 +59,4 @@ def update(key: str, body: OnboardingUpdateIn, prop: Property = Depends(get_prop
 def overdue(db: Session = Depends(get_db)):
     return [{"property_id": s.property_id, "property": s.property.name, "key": s.key, "title": s.title,
              "owner": s.owner, "due_date": s.due_date, "status": s.status} for s in onboarding.overdue_steps(db)]
+             

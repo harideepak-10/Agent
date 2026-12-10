@@ -102,6 +102,22 @@ class Settings:
     duplicate_window_days: int = int(os.getenv("DUPLICATE_WINDOW_DAYS", "30"))
     # Onboarding steps left open this many days past their due date are reported as overdue.
     onboarding_overdue_days: int = int(os.getenv("ONBOARDING_OVERDUE_DAYS", "3"))
+    # --- automation ---
+    # A new property gets its onboarding checklist straight away, with "Agreement signed" ticked
+    # (a property can only be added once the agreement is signed). Turn off to start each one by hand.
+    auto_start_onboarding: bool = os.getenv("AUTO_START_ONBOARDING", "true").lower() == "true"
+    # Onboarding steps tick themselves as things happen (inspection submitted, plan approved, goods
+    # delivered, items installed), not only when someone opens the tab.
+    onboarding_auto_sync: bool = os.getenv("ONBOARDING_AUTO_SYNC", "true").lower() == "true"
+    # Save a dated copy of a property's order record when a plan is approved, an order is confirmed,
+    # goods are delivered or items are installed.
+    order_record_snapshots: bool = os.getenv("ORDER_RECORD_SNAPSHOTS", "true").lower() == "true"
+    # Email the order record (CSV attached) to these addresses when one of the events below happens.
+    # Empty = nobody is emailed. Needs the SMTP settings below.
+    order_record_emails: list[str] = field(default_factory=lambda: _list("ORDER_RECORD_EMAILS"))
+    # Which events send the email: plan_approved, confirmed, delivered, installed.
+    order_record_email_events: list[str] = field(
+        default_factory=lambda: _list("ORDER_RECORD_EMAIL_EVENTS") or ["plan_approved", "delivered"])
     # After an inspection is analysed, draft purchase requests automatically (still need approval).
     auto_create_requests: bool = os.getenv("AUTO_CREATE_REQUESTS", "true").lower() == "true"
     max_photo_mb: int = int(os.getenv("MAX_PHOTO_MB", "10"))

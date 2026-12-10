@@ -138,6 +138,8 @@ class Property(Base):
     findings: Mapped[list["Finding"]] = relationship(back_populates="property", cascade="all, delete-orphan")
     onboarding_steps: Mapped[list["OnboardingStep"]] = relationship(
         back_populates="property", cascade="all, delete-orphan", order_by="OnboardingStep.position")
+    order_snapshots: Mapped[list["OrderRecordSnapshot"]] = relationship(
+        back_populates="property", cascade="all, delete-orphan", order_by="OrderRecordSnapshot.id")
 
     @property
     def address(self) -> str:
@@ -458,3 +460,23 @@ class OnboardingStep(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     property: Mapped[Property] = relationship(back_populates="onboarding_steps")
+
+
+class OrderRecordSnapshot(Base):
+    """A dated copy of a property's order record, saved automatically when something important happens
+    (plan approved, order confirmed, goods delivered, items installed). Never edited after it is saved."""
+    __tablename__ = "order_record_snapshots"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    property_id: Mapped[int] = mapped_column(ForeignKey("properties.id", ondelete="CASCADE"), index=True)
+    reason: Mapped[str] = mapped_column(String(30))                 # plan_approved | confirmed | delivered | installed | manual
+    summary: Mapped[Optional[str]] = mapped_column(String(300))     # e.g. "34 items ordered, 2 still to order"
+    digest: Mapped[str] = mapped_column(String(40))                 # fingerprint of the content, so identical copies aren't saved twice
+    data: Mapped[dict] = mapped_column(JSON)                        # the order document as it was
+    item_count: Mapped[int] = mapped_column(Integer, default=0)
+    currency: Mapped[Optional[str]] = mapped_column(String(3))
+    emailed_to: Mapped[Optional[str]] = mapped_column(String(500))  # who it was emailed to, if anyone
+    created_by: Mapped[str] = mapped_column(String(100), default="system")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    property: Mapped[Property] = relationship(back_populates="order_snapshots")
+    
