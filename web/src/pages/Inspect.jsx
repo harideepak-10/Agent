@@ -12,6 +12,8 @@ export default function Inspect() {
   const { id } = useParams();
   const nav = useNavigate();
   const toast = useToast();
+  const [modal, open] = useModal();
+  
   const { data, error, reload } = useLoad(async () => {
     const [prop, checklist] = await Promise.all([
       get(`/properties/${id}`),
