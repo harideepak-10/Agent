@@ -15,7 +15,6 @@ export default function Reports() {
   if (!data) return <Loading error={error} retry={reload} />;
   const { s, vendors } = data;
   const cur = s.currency;
-  const d = s.days_to_ready;
 
   return (
     <>
@@ -29,8 +28,6 @@ export default function Reports() {
         <div className="kpi"><Icon name="cart" /><b>{money(s.spent, cur)}</b><span>Spent on {s.orders} order{s.orders === 1 ? "" : "s"}</span></div>
         <div className="kpi"><Icon name="sparkle" /><b>{money(Math.abs(s.saved), cur)}</b>
           <span>{s.saved >= 0 ? "Saved against catalog prices" : "Paid above catalog prices"}</span></div>
-        <div className="kpi"><Icon name="clock" /><b>{d.median === null ? "—" : d.median >= 10 ? Math.round(d.median) : d.median}{d.median !== null && <small> {d.median === 1 ? "day" : "days"}</small>}</b>
-          <span>{d.count ? `Typical time to guest-ready (${d.count} done)` : "Time to guest-ready shows once a property is done"}</span></div>
         <Link to="/purchases" className={`kpi ${s.waiting_orders ? "hot" : ""}`}><Icon name="check" /><b>{money(s.waiting_value, cur)}</b>
           <span>Waiting to be ordered ({s.waiting_orders})</span></Link>
       </div>
