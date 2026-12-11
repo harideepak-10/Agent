@@ -28,7 +28,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from ..channels import ChannelError, send_email, send_whatsapp
@@ -200,15 +200,46 @@ def vendor_link(pr: PurchaseRequest) -> str:
 
 
 def _next_number(db: Session) -> str:
+    """
+    Generate the next available purchase request number.
+
+    Uses the highest existing sequence number rather than counting rows.
+    A PostgreSQL transaction-level advisory lock prevents concurrent
+    requests from generating the same number.
+    """
     year = _now().year
+    prefix = f"PR-{year}-"
 
-    n = db.scalar(
-        select(func.count(PurchaseRequest.id)).where(
-            PurchaseRequest.number.like(f"PR-{year}-%")
+    # Serialize number generation across application instances on PostgreSQL.
+    # The lock is held until the current transaction commits or rolls back.
+    bind = db.get_bind()
+
+    if bind.dialect.name == "postgresql":
+        db.execute(
+            text(
+                "SELECT pg_advisory_xact_lock("
+                "hashtext(:lock_name)"
+                ")"
+            ),
+            {"lock_name": f"purchase_request_number_{year}"},
         )
-    ) or 0
 
-    return f"PR-{year}-{n + 1:04d}"
+    existing_numbers = db.scalars(
+        select(PurchaseRequest.number).where(
+            PurchaseRequest.number.like(f"{prefix}%")
+        )
+    ).all()
+
+    highest = 0
+
+    for number in existing_numbers:
+        try:
+            sequence = int(number[len(prefix):])
+            highest = max(highest, sequence)
+        except (ValueError, TypeError):
+            continue
+
+    return f"{prefix}{highest + 1:04d}"
 
 
 def pick_vendor(
