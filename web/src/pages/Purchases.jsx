@@ -35,6 +35,8 @@ export default function Purchases() {
     );
   }, [status]);
 
+  const groups = data ? groupRequests(data) : [];
+
   return (
     <>
       <div className="page-head">
@@ -63,23 +65,36 @@ export default function Purchases() {
 
       {!data ? (
         <Loading error={error} retry={reload} />
-      ) : data.length ? (
-        groupRequests(data).map((group) =>
-          group.kind === "group" ? (
-            <Comparison
-              key={group.prs[0].group_id}
-              prs={group.prs}
-              onChange={reload}
-            />
-          ) : (
+      ) : groups.length ? (
+        groups.map((group) => {
+          // Best-price requests must use the buying-plan review,
+          // even when there is only one vendor request.
+          const isBestPrice =
+            group.kind === "single" &&
+            group.pr.pricing === "best_price";
+
+          if (group.kind === "group" || isBestPrice) {
+            const prs =
+              group.kind === "group" ? group.prs : [group.pr];
+
+            return (
+              <Comparison
+                key={prs[0].group_id || prs[0].id}
+                prs={prs}
+                onChange={reload}
+              />
+            );
+          }
+
+          return (
             <PrCard
               key={group.pr.id}
               pr={group.pr}
               onChange={reload}
               showProperty
             />
-          )
-        )
+          );
+        })
       ) : (
         <div className="panel empty">
           {status === "needs_action"
