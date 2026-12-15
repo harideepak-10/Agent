@@ -1289,7 +1289,7 @@ def _online_request(
     picks: list[tuple["PurchaseLine", object]],
     by: str,
 ) -> PurchaseRequest:
-    """Create an online purchase request at catalog prices."""
+    """Create an online purchase request using selected marketplace prices."""
     online_pr = PurchaseRequest(
         number=_next_number(db),
         property=lead.property,
@@ -1310,10 +1310,24 @@ def _online_request(
             store = marketplace.get("store") or "Online"
             url = marketplace.get("url")
             title = marketplace.get("title")
+            marketplace_price = marketplace.get("price")
         else:
             store = marketplace.store
             url = marketplace.url
             title = marketplace.title
+            marketplace_price = marketplace.price
+
+        try:
+            quoted_price = float(marketplace_price)
+        except (TypeError, ValueError):
+            raise ProcurementError(
+                f"{line.name}: the selected marketplace has no valid price"
+            )
+
+        if quoted_price <= 0:
+            raise ProcurementError(
+                f"{line.name}: the selected marketplace price must be above 0"
+            )
 
         online_pr.lines.append(
             PurchaseLine(
@@ -1323,7 +1337,7 @@ def _online_request(
                 unit=line.unit,
                 store_sku=line.store_sku,
                 unit_price_estimate=line.unit_price_estimate,
-                unit_price_quoted=line.unit_price_estimate,
+                unit_price_quoted=quoted_price,
                 buy_url=url,
                 buy_store=store,
                 available=True,
@@ -1339,7 +1353,13 @@ def _online_request(
         2,
     )
 
-    online_pr.quoted_total = online_pr.estimate_total
+    online_pr.quoted_total = round(
+        sum(
+            line.qty * (line.unit_price_quoted or 0)
+            for line in online_pr.lines
+        ),
+        2,
+    )
 
     db.add(online_pr)
     db.flush()
@@ -1348,7 +1368,7 @@ def _online_request(
         online_pr,
         "buy_online",
         f"team:{by}",
-        f"Selected marketplace order at catalog price: "
+        f"Selected marketplace order at quoted price: "
         f"{online_pr.quoted_total:g} {online_pr.currency}. "
         "Buy from the product links and mark it bought.",
     )
@@ -1562,7 +1582,7 @@ def _decide_plan(
 
             _notify(
                 member,
-                f"{member.number}: purchase request closed",
+                f"{member.number}: supplier not selected - purchase request closed",
                 f"Thank you. Another supplier was selected for "
                 f"{member.number}, so this request is now closed.",
             )
@@ -1580,7 +1600,8 @@ def _decide_plan(
                 line.note = "Another supplier was selected"
             else:
                 line.available = True
-                line.unit_price_quoted = line.unit_price_estimate
+                if line.unit_price_quoted is None:
+                    line.unit_price_quoted = line.unit_price_estimate
 
         member.status = PRStatus.confirmed
         member.approved_by = by
@@ -1588,8 +1609,13 @@ def _decide_plan(
 
         member.quoted_total = round(
             sum(
-                line.qty * line.unit_price_estimate
-                for line in won_lines
+                line.qty * (
+                    line.unit_price_quoted
+                    if line.unit_price_quoted is not None
+                    else line.unit_price_estimate
+                )
+                for line in member.lines
+                if line_key(line) in won_keys
             ),
             2,
         )
@@ -1604,7 +1630,7 @@ def _decide_plan(
             member,
             PRStatus.confirmed.value,
             f"team:{by}",
-            f"Vendor selected directly. Order confirmed at catalog price: "
+            f"Vendor selected directly. Order confirmed at quoted price: "
             f"{member.quoted_total:g} {member.currency}",
         )
 
@@ -1612,8 +1638,9 @@ def _decide_plan(
         if member.channel != Channel.online_store:
             items_text = "\n".join(
                 f"  - {line.name}: {line.qty:g} {line.unit} "
-                f"at {line.unit_price_estimate:g}"
-                for line in won_lines
+                f"at {(line.unit_price_quoted if line.unit_price_quoted is not None else line.unit_price_estimate):g}"
+                for line in member.lines
+                if line_key(line) in won_keys
             )
 
             try:

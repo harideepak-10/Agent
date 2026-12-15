@@ -377,7 +377,13 @@ def options(db: Session, members: list[PurchaseRequest]) -> dict[str, dict]:
             })
 
             if line.available is not False:
-                option["vendors"][str(m.id)] = line.unit_price_estimate
+                # Compare a vendor's submitted quote after they have replied.
+                # Vendors that have not replied remain at the catalog estimate.
+                vendor_price = line.unit_price_estimate
+                if line.available is True and line.unit_price_quoted is not None:
+                    vendor_price = line.unit_price_quoted
+
+                option["vendors"][str(m.id)] = vendor_price
 
             if line.available is False:
                 state = "cant"
@@ -393,7 +399,7 @@ def options(db: Session, members: list[PurchaseRequest]) -> dict[str, dict]:
                 "vendor": m.vendor.name,
                 "state": state,
                 "price": (
-                    line.unit_price_estimate
+                    vendor_price
                     if state != "cant"
                     else None
                 ),
