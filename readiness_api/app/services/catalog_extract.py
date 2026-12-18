@@ -373,6 +373,34 @@ def detect_duplicates(
             similarity = 1.0
 
         else:
+            # Fuzzy comparison against existing catalog names and search names.
+            best_score = 0.0
+            best_match = None
+
+            for item in catalog_items:
+                for candidate in (item.name, item.search_name):
+                    if not candidate:
+                        continue
+
+                    candidate_name = normalized_name(candidate)
+                    if not candidate_name:
+                        continue
+
+                    score = difflib.SequenceMatcher(
+                        None,
+                        extracted_name,
+                        candidate_name,
+                    ).ratio()
+
+                    if score > best_score:
+                        best_score = score
+                        best_match = item
+
+            if best_score >= 0.82 and best_match is not None:
+                duplicate_status = "possible_duplicate"
+                matched_item = best_match
+                similarity = round(best_score, 3)
+
             # Check whether this product appeared earlier
             # in the same uploaded attachment.
             uploaded_match = None

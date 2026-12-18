@@ -1,13 +1,13 @@
 
 """
-Purchasing: turn findings into purchase requests, buy each item at its catalog
-price, and track it to installation.
+Purchasing: turn findings into purchase requests, use selected marketplace prices
+for online purchases, and track items to installation.
 
 best_price:
 1. Draft requests for available vendors.
 2. Check online marketplace prices.
 3. Let the team select a vendor or marketplace directly.
-4. Create confirmed vendor orders or online purchase requests at catalog prices.
+4. Create confirmed vendor orders or online purchase requests using the selected marketplace price.
 
 first_accept:
 1. Draft requests for available vendors.
@@ -1310,23 +1310,23 @@ def _online_request(
             store = marketplace.get("store") or "Online"
             url = marketplace.get("url")
             title = marketplace.get("title")
-            marketplace_price = marketplace.get("price")
+            raw_price = marketplace.get("price")
         else:
             store = marketplace.store
             url = marketplace.url
             title = marketplace.title
-            marketplace_price = marketplace.price
+            raw_price = getattr(marketplace, "price", None)
 
         try:
-            quoted_price = float(marketplace_price)
+            marketplace_price = float(raw_price)
         except (TypeError, ValueError):
             raise ProcurementError(
-                f"{line.name}: the selected marketplace has no valid price"
+                f"{line.name}: selected marketplace has no valid price"
             )
 
-        if quoted_price <= 0:
+        if marketplace_price <= 0:
             raise ProcurementError(
-                f"{line.name}: the selected marketplace price must be above 0"
+                f"{line.name}: selected marketplace has no valid price"
             )
 
         online_pr.lines.append(
@@ -1337,7 +1337,7 @@ def _online_request(
                 unit=line.unit,
                 store_sku=line.store_sku,
                 unit_price_estimate=line.unit_price_estimate,
-                unit_price_quoted=quoted_price,
+                unit_price_quoted=marketplace_price,
                 buy_url=url,
                 buy_store=store,
                 available=True,
@@ -1355,7 +1355,7 @@ def _online_request(
 
     online_pr.quoted_total = round(
         sum(
-            line.qty * (line.unit_price_quoted or 0)
+            line.qty * line.unit_price_quoted
             for line in online_pr.lines
         ),
         2,
@@ -1368,7 +1368,7 @@ def _online_request(
         online_pr,
         "buy_online",
         f"team:{by}",
-        f"Selected marketplace order at quoted price: "
+        f"Selected marketplace order at marketplace price: "
         f"{online_pr.quoted_total:g} {online_pr.currency}. "
         "Buy from the product links and mark it bought.",
     )
@@ -1416,7 +1416,7 @@ def _decide_plan(
       {item_key: "online"}  # legacy cheapest online selection
       {item_key: "none"}
 
-    All direct selections use the catalog price.
+    Vendor selections use the accepted/catalog price; online selections use the selected marketplace price.
     """
     from .compare import options
 
@@ -1506,7 +1506,7 @@ def _decide_plan(
         "admin" if level else "purchase_decision",
         "approved",
         by,
-        reason="Direct supplier and marketplace selection at catalog prices",
+        reason="Direct supplier and marketplace selection using the selected prices",
         amount=total,
     )
 
@@ -1564,7 +1564,27 @@ def _decide_plan(
 
         vendor_id = int(choice)
 
-        vendor_wins[vendor_id].append(line)
+        # Use the selected vendor's own line record so its submitted quote
+        # is carried into the confirmed order (the representative line above
+        # may belong to a different vendor request).
+        winning_member = next(
+            (member for member in vendor_members if member.id == vendor_id),
+            None,
+        )
+        winning_line = next(
+            (
+                candidate
+                for candidate in (winning_member.lines if winning_member else [])
+                if line_key(candidate) == key
+            ),
+            None,
+        )
+        if winning_line is None:
+            raise ProcurementError(
+                f"{line.name}: selected vendor request has no matching item"
+            )
+
+        vendor_wins[vendor_id].append(winning_line)
 
     # Confirm orders for selected vendors.
     for member in vendor_members:
@@ -1582,7 +1602,7 @@ def _decide_plan(
 
             _notify(
                 member,
-                f"{member.number}: supplier not selected - purchase request closed",
+                f"{member.number}: items not selected; purchase request closed",
                 f"Thank you. Another supplier was selected for "
                 f"{member.number}, so this request is now closed.",
             )
@@ -1600,6 +1620,8 @@ def _decide_plan(
                 line.note = "Another supplier was selected"
             else:
                 line.available = True
+                # Preserve the supplier's accepted quote. If no quote was
+                # supplied for this line, the estimate remains the fallback.
                 if line.unit_price_quoted is None:
                     line.unit_price_quoted = line.unit_price_estimate
 
@@ -1614,8 +1636,7 @@ def _decide_plan(
                     if line.unit_price_quoted is not None
                     else line.unit_price_estimate
                 )
-                for line in member.lines
-                if line_key(line) in won_keys
+                for line in won_lines
             ),
             2,
         )
@@ -1630,7 +1651,7 @@ def _decide_plan(
             member,
             PRStatus.confirmed.value,
             f"team:{by}",
-            f"Vendor selected directly. Order confirmed at quoted price: "
+            f"Vendor selected directly. Order confirmed at the accepted quote: "
             f"{member.quoted_total:g} {member.currency}",
         )
 
@@ -1639,8 +1660,7 @@ def _decide_plan(
             items_text = "\n".join(
                 f"  - {line.name}: {line.qty:g} {line.unit} "
                 f"at {(line.unit_price_quoted if line.unit_price_quoted is not None else line.unit_price_estimate):g}"
-                for line in member.lines
-                if line_key(line) in won_keys
+                for line in won_lines
             )
 
             try:
@@ -2306,7 +2326,6 @@ def apply_quote(
 FLOW = {
     PRStatus.confirmed: {
         PRStatus.dispatched,
-        PRStatus.delivered,
     },
     PRStatus.dispatched: {
         PRStatus.delivered,

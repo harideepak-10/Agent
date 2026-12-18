@@ -20,6 +20,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlparse
@@ -77,30 +78,86 @@ def lines_for(db: Session, prop: Property) -> list[dict]:
     return out
 
 
+def _ordered_quantities_by_type(db: Session, prop: Property) -> dict[str, float]:
+    """Return quantities already covered by live orders, grouped by item type.
+
+    Vendor alternatives sharing a group_id represent the same proposed purchase,
+    so only the largest quantity for that item type in each group is counted.
+    Separate purchase groups count independently.
+    """
+    requests = db.scalars(
+        select(PurchaseRequest).where(
+            PurchaseRequest.property_id == prop.id,
+            PurchaseRequest.status.in_(LIVE),
+        ).order_by(PurchaseRequest.id)
+    ).all()
+
+    # Sum duplicate-type lines within each request, then take the largest
+    # request total within a group. Vendor alternatives share the same group.
+    request_totals: dict[tuple[str, int, str], float] = {}
+    for pr in requests:
+        group_key = pr.group_id or f"pr-{pr.id}"
+        for line in pr.lines:
+            if line.available is False:
+                continue
+            cat = line.finding.catalog_item if line.finding else None
+            type_key = (cat.item_type or cat.name if cat else line.name).strip().lower()
+            key = (group_key, pr.id, type_key)
+            try:
+                qty = float(line.qty or 0)
+            except (TypeError, ValueError):
+                continue
+            request_totals[key] = request_totals.get(key, 0.0) + qty
+
+    # (purchase group, item type) -> quantity covered by that group.
+    group_totals: dict[tuple[str, str], float] = {}
+    for (group_key, _request_id, type_key), qty in request_totals.items():
+        key = (group_key, type_key)
+        group_totals[key] = max(group_totals.get(key, 0.0), qty)
+
+    totals: dict[str, float] = {}
+    for (_, type_key), qty in group_totals.items():
+        totals[type_key] = totals.get(type_key, 0.0) + qty
+    return totals
+
+
 def order_document(db: Session, prop: Property) -> dict:
     lines = lines_for(db, prop)
-    covered_ids = {x["catalog_item_id"] for x in lines if x["catalog_item_id"]}
-    covered_types = {(x["item_type"] or x["item"]).lower() for x in lines}
+    ordered_by_type = _ordered_quantities_by_type(db, prop)
 
     # Cross-check by item type, not brand: any 1.7 L kettle counts as "kettle".
     missing, decor = [], []
+    has_findings = _has_findings(db, prop)
     for item in db.scalars(select(CatalogItem).where(CatalogItem.active.is_(True)).order_by(CatalogItem.category)):
         if not applies_to(item, prop):
             continue
         if item.is_decor:
             decor.append({"item": item.name, "category": item.category, "note": "Pick by hand for this unit"})
             continue
-        if item.id in covered_ids or (item.item_type or item.name).lower() in covered_types:
-            continue
         if (item.key in (prop.excluded_items or [])) or item.id in (prop.excluded_items or []):
             continue
-        # skip things the latest inspection found fully present: they have no open finding
+
+        required = float(required_qty(item, prop))
+        type_key = (item.item_type or item.name).strip().lower()
+        already_ordered = ordered_by_type.get(type_key, 0.0)
+        remaining = max(0.0, required - already_ordered)
+        if remaining <= 1e-9:
+            continue
+
+        # Keep the existing inspection rule: when inspections exist, only report
+        # checklist items with an unresolved finding. A partially covered open
+        # finding reports just the quantity still outstanding.
         open_finding = db.scalar(select(Finding.id).where(
             Finding.property_id == prop.id, Finding.catalog_item_id == item.id,
             Finding.status != FindingStatus.dismissed, Finding.status != FindingStatus.resolved).limit(1))
-        if open_finding is not None or not _has_findings(db, prop):
-            missing.append({"item": item.name, "item_type": item.item_type, "qty": required_qty(item, prop),
-                            "store": item.store, "estimate": item.unit_price_estimate})
+        if open_finding is not None or not has_findings:
+            missing.append({
+                "item": item.name,
+                "item_type": item.item_type,
+                "qty": int(remaining) if remaining.is_integer() else remaining,
+                "store": item.store,
+                "estimate": item.unit_price_estimate,
+            })
     total = round(sum(x["total"] for x in lines), 2)
     code = region_code(prop)
     currency = settings.currency if code == settings.market_country else currency_for(code, settings.market_country)
@@ -432,8 +489,11 @@ def import_catalog(db: Session, text: str, replace: bool = False) -> dict:
             continue
         try:
             qty = float(r.get("qty") or 1)
-        except ValueError:
+        except (TypeError, ValueError):
             errors.append(f"Row {n} ({name}): qty isn't a number")
+            continue
+        if not math.isfinite(qty) or qty <= 0:
+            errors.append(f"Row {n} ({name}): qty must be above 0")
             continue
         key = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:64]
         seen.add(key)
