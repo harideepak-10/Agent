@@ -80,6 +80,28 @@ def list_connections(_: User = Depends(admin_only)):
     return connections()
 
 
+class AgentSwitchIn(BaseModel):
+    enabled: bool
+
+
+@router.get("/agents/tracking", summary="Read the product-tracking agent switch")
+def get_tracking_agent(_: User = Depends(admin_only), db: Session = Depends(get_db)):
+    from ..services.tracking import agent_enabled
+    return {"key": "product_tracking", "enabled": agent_enabled(db),
+            "configured": bool(settings.aftership_api_key),
+            "automatic_interval_minutes": max(settings.tracking_refresh_minutes, 10)}
+
+
+@router.patch("/agents/tracking", summary="Turn automatic product tracking on or off")
+def update_tracking_agent(body: AgentSwitchIn, _: User = Depends(admin_only), db: Session = Depends(get_db)):
+    from ..services.tracking import set_agent_enabled
+    enabled = set_agent_enabled(db, body.enabled)
+    db.commit()
+    return {"key": "product_tracking", "enabled": enabled,
+            "configured": bool(settings.aftership_api_key),
+            "automatic_interval_minutes": max(settings.tracking_refresh_minutes, 10)}
+
+
 def _plain(err: str) -> str:
     """Provider errors often carry a JSON body; keep just its message so the admin can read it."""
     m = re.search(r'"message"\s*:\s*"([^"]+)"', err)

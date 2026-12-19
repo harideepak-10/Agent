@@ -1,12 +1,15 @@
 
+import React from "react";
 import { useSearchParams } from "react-router-dom";
-import { get } from "../api";
+import { get, patch } from "../api";
 import { Loading, useLoad } from "../ui";
 import Comparison, { groupRequests } from "./Comparison";
 import PrCard from "./PrCard";
+import { useAuth } from "../auth";
 
 const FILTERS = [
-  ["needs_action", "Needs action"],
+  ["needs_action", "Needs approval"],
+  ["approved", "Ready to buy"],
   ["sent", "Waiting for vendor"],
   ["confirmed", "Confirmed"],
   ["dispatched", "Dispatched"],
@@ -22,7 +25,7 @@ export default function Purchases() {
   const { data, error, reload } = useLoad(async () => {
     if (status === "needs_action") {
       const parts = await Promise.all(
-        ["pending_approval", "quote_review", "approved"].map((s) =>
+        ["pending_approval", "quote_review"].map((s) =>
           get(`/purchase-requests?status=${s}`)
         )
       );
@@ -36,6 +39,7 @@ export default function Purchases() {
   }, [status]);
 
   const groups = data ? groupRequests(data) : [];
+  const { can } = useAuth();
 
   return (
     <>
@@ -48,6 +52,8 @@ export default function Purchases() {
           </p>
         </div>
       </div>
+
+      {can("admin") && <TrackingAgentSwitch />}
 
       <div className="tabs" role="tablist">
         {FILTERS.map(([key, label]) => (
@@ -98,10 +104,58 @@ export default function Purchases() {
       ) : (
         <div className="panel empty">
           {status === "needs_action"
-            ? "Nothing needs your attention."
-            : "No purchase requests here."}
+            ? "No buying plans are waiting for approval."
+            : status === "approved"
+              ? "No approved purchases are waiting to be bought."
+              : "No purchase requests here."}
         </div>
       )}
     </>
+  );
+}
+
+
+function TrackingAgentSwitch() {
+  const [state, setState] = React.useState(null);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState("");
+
+  React.useEffect(() => {
+    let active = true;
+    get("/system/agents/tracking")
+      .then((result) => { if (active) setState(result); })
+      .catch((err) => { if (active) setError(err.message || "Couldn't load tracking settings."); });
+    return () => { active = false; };
+  }, []);
+
+  const toggle = async () => {
+    if (!state || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await patch("/system/agents/tracking", { enabled: !state.enabled });
+      setState(result);
+    } catch (err) {
+      setError(err.message || "Couldn't update tracking settings.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="panel" style={{ marginBottom: 16, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+      <div>
+        <strong>Product tracking agent</strong>
+        <p className="muted" style={{ margin: "4px 0 0" }}>
+          {state?.configured
+            ? state.enabled ? "Automatic courier updates are enabled." : "Automatic courier updates are paused."
+            : "AfterShip is not configured. Add AFTERSHIP_API_KEY to the API environment."}
+        </p>
+        {error && <p className="error" role="alert">{error}</p>}
+      </div>
+      <button className={`btn sm ${state?.enabled ? "danger" : "primary"}`} onClick={toggle} disabled={!state || busy || (!state.configured && !state.enabled)}>
+        {busy ? "Saving…" : state?.enabled ? "Turn off" : "Turn on"}
+      </button>
+    </section>
   );
 }

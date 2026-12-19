@@ -202,3 +202,18 @@ def test_approval_can_be_blocked_by_missing_items(client, sent, monkeypatch):
     assert r.status_code == 409 and "Toaster" in r.json()["detail"]
     monkeypatch.setattr(settings, "block_approval_on_gaps", False)
     assert client.post(f"/purchase-requests/{pr['id']}/approve", json={}).status_code == 200
+
+
+def test_approval_stops_if_checklist_validation_crashes(client, monkeypatch):
+    from app.services import order_doc
+    pid, pr = draft(client)
+
+    def broken_check(*args, **kwargs):
+        raise RuntimeError("simulated checklist failure")
+
+    monkeypatch.setattr(order_doc, "check_plan", broken_check)
+    response = client.post(f"/purchase-requests/{pr['id']}/approve", json={})
+    assert response.status_code == 409
+    assert "Approval was stopped" in response.json()["detail"]
+    current = client.get(f"/purchase-requests/{pr['id']}").json()
+    assert current["status"] == "pending_approval"

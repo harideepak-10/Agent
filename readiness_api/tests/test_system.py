@@ -42,3 +42,29 @@ def test_test_buttons(client, monkeypatch):
     monkeypatch.setattr(system, "send_email", fail)
     r = admin.post("/system/connections/email/test", json={"to": "me@example.com"})
     assert r.status_code == 400 and "SMTP login failed" in r.json()["detail"]
+
+
+def test_tracking_agent_switch_is_persistent_and_admin_only(client, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "aftership_api_key", "test-key")
+    admin = login("admin@example.com", "admin-pass-123")
+
+    initial = admin.get("/system/agents/tracking")
+    assert initial.status_code == 200
+    assert initial.json()["enabled"] is True
+    assert initial.json()["configured"] is True
+
+    changed = admin.patch("/system/agents/tracking", json={"enabled": False})
+    assert changed.status_code == 200
+    assert changed.json()["enabled"] is False
+
+    # Read it back through a separate request to prove it is persisted in the DB.
+    assert admin.get("/system/agents/tracking").json()["enabled"] is False
+
+    admin.patch("/system/agents/tracking", json={"enabled": True})
+    assert admin.get("/system/agents/tracking").json()["enabled"] is True
+
+    admin.post("/users", json={"name": "Meena", "email": "meena@example.com", "password": "manager-123", "role": "manager"})
+    manager = login("meena@example.com", "manager-123")
+    assert manager.get("/system/agents/tracking").status_code == 403
+    assert manager.patch("/system/agents/tracking", json={"enabled": False}).status_code == 403

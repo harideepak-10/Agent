@@ -61,3 +61,28 @@ def test_refresh_all_background(client, sent, monkeypatch):
     with SessionLocal() as db:
         assert refresh_all(db) == 1
     assert client.get(f"/purchase-requests/{pr['id']}").json()["status"] == "dispatched"
+
+
+def test_tracking_agent_off_pauses_background_and_webhook(client, sent, monkeypatch):
+    fake_ai(monkeypatch)
+    pid = setup(client, vendors=())
+    pr = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
+    client.post(f"/purchase-requests/{pr['id']}/approve", json={})
+    client.post(f"/purchase-requests/{pr['id']}/bought", json={"tracking_number": "FMPC-OFF"})
+
+    from app.db import SessionLocal
+    from app.services.tracking import refresh_all, set_agent_enabled
+    with SessionLocal() as db:
+        set_agent_enabled(db, False)
+        db.commit()
+        assert refresh_all(db) == 0
+
+    # A webhook is ignored while disabled, so it cannot silently advance the order.
+    from app.models import PurchaseRequest
+    with SessionLocal() as db:
+        target = db.get(PurchaseRequest, pr["id"])
+        before = target.status
+        assert __import__("app.services.tracking", fromlist=["handle_update"]).handle_update(
+            db, {"tracking": {"tracking_number": "FMPC-OFF", "tag": "Delivered"}}
+        ) == []
+        assert target.status == before

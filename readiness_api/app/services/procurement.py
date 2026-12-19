@@ -893,12 +893,11 @@ def _approve_plan(
 
         blocked = blocking_reason(check_plan(db, pr))
     except Exception as exc:
-        log.warning(
-            "gap check failed for %s: %s",
-            pr.number,
-            exc,
-        )
-        blocked = None
+        log.exception("gap check failed for %s", pr.number)
+        raise ProcurementError(
+            "The buying plan could not be checked against the property checklist. "
+            "Approval was stopped; please retry or contact an administrator."
+        ) from exc
 
     if blocked:
         raise ProcurementError(blocked)

@@ -23,7 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..models import PRStatus, PurchaseLine, PurchaseRequest, Shipment, ShipmentLine
+from ..models import AgentSetting, PRStatus, PurchaseLine, PurchaseRequest, Shipment, ShipmentLine
 from .procurement import FLOW, ProcurementError, event, update_status
 
 log = logging.getLogger(__name__)
@@ -37,6 +37,24 @@ LABEL = {"Pending": "Waiting for the courier's first update", "InfoReceived": "L
 
 class TrackingError(ProcurementError):
     pass
+
+
+TRACKING_AGENT_KEY = "product_tracking"
+
+def agent_enabled(db: Session) -> bool:
+    """Read the persisted global tracking-agent switch; default preserves current behaviour."""
+    setting = db.get(AgentSetting, TRACKING_AGENT_KEY)
+    return setting.enabled if setting is not None else True
+
+def set_agent_enabled(db: Session, enabled: bool) -> bool:
+    setting = db.get(AgentSetting, TRACKING_AGENT_KEY)
+    if setting is None:
+        setting = AgentSetting(key=TRACKING_AGENT_KEY, enabled=bool(enabled))
+        db.add(setting)
+    else:
+        setting.enabled = bool(enabled)
+    db.flush()
+    return bool(setting.enabled)
 
 
 def _client() -> httpx.Client:
@@ -135,6 +153,8 @@ def _apply_request(pr: PurchaseRequest, t: dict) -> PurchaseRequest:
 
 def refresh_all(db: Session) -> int:
     """Refresh every open order that has a tracking number or shipments. Used by the background job."""
+    if not agent_enabled(db):
+        return 0
     n = 0
     for pr in db.scalars(select(PurchaseRequest).where(
             PurchaseRequest.status.in_([PRStatus.confirmed, PRStatus.dispatched]))):
@@ -305,8 +325,9 @@ def receive(db: Session, sh: Shipment, counts: list[dict], actor: str) -> dict:
 
 
 def handle_update(db: Session, payload: dict) -> list[PurchaseRequest]:
-    """A courier update pushed by AfterShip. Finds the package or order by tracking id / number and returns the
-    orders that were updated (none for a number we don't know, which is fine)."""
+    """Apply a courier webhook only while the tracking agent is enabled."""
+    if not agent_enabled(db):
+        return []
     t = payload.get("msg") or (payload.get("data") or {}).get("tracking") or payload.get("tracking") or {}
     number, tid = t.get("tracking_number"), t.get("id")
     if not (number or tid):

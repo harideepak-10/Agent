@@ -535,3 +535,11 @@ class ListingPhoto(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     listing: Mapped[ListingDraft] = relationship(back_populates="photos")
+
+
+class AgentSetting(Base):
+    """Persistent global switches for background agents."""
+    __tablename__ = "agent_settings"
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
