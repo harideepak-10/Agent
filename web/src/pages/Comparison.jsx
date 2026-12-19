@@ -384,10 +384,20 @@ function Decide({ plan, first, onDone, reload }) {
     return o.recommended || "none";
   };
 
-  // The selected purchase amount is always the catalog price.
+  // Use the actual selected supplier quote or marketplace price.
   const priceOf = (o, selected) => {
     if (selected === "none") return null;
-    return o.estimate;
+
+    if (selected.startsWith("online:")) {
+      const store = selected.slice("online:".length);
+      const marketplace = marketplacesOf(o).find((x) => x.store === store);
+      return marketplace?.price ?? o.estimate;
+    }
+
+    const offer = o.offers.find(
+      (x) => String(x.request_id) === selected && x.state === "price"
+    );
+    return offer?.price ?? o.estimate;
   };
 
   const nameOf = (selected) => {
@@ -451,7 +461,7 @@ function Decide({ plan, first, onDone, reload }) {
             );
           })}
           <div className="total">
-            <span>Total at catalog prices</span>
+            <span>Total at selected prices</span>
             <span>{money(total, cur)}</span>
           </div>
         </div>
@@ -577,7 +587,7 @@ function Decide({ plan, first, onDone, reload }) {
                       >
                         {Object.keys(o.vendors || {}).map((id) => (
                           <option key={id} value={id}>
-                            {nameOf(id)} · Catalog price {money(o.estimate, cur)}
+                            {nameOf(id)} · {money(priceOf(o, id), cur)}
                           </option>
                         ))}
 
@@ -586,7 +596,7 @@ function Decide({ plan, first, onDone, reload }) {
                             key={marketplace.store}
                             value={`online:${marketplace.store}`}
                           >
-                            {marketplace.store} · Catalog price {money(o.estimate, cur)}
+                            {marketplace.store} · {money(marketplace.price, cur)}
                           </option>
                         ))}
 
@@ -617,8 +627,8 @@ function Decide({ plan, first, onDone, reload }) {
 
       <p className="muted">
         Choose a vendor or a specific online marketplace for each item.
-        The purchase amount will automatically use the catalog price,
-        regardless of the selected source. Online prices are shown for comparison.
+        Vendor selections use the vendor's accepted price (or catalog price when no quote is provided).
+        Online selections use the selected marketplace's displayed price.
       </p>
 
       {staff && (
