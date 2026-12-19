@@ -292,34 +292,33 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
 
 
 def ensure_online_checked(db: Session, members: list[PurchaseRequest]) -> str:
-    """Check online prices unless they were checked within the last day."""
+    """Run a fresh marketplace search for this approval attempt.
+
+    Approval must not silently reuse yesterday's prices. If the live search
+    fails, return an error note and let the caller avoid using stale results.
+    """
     if not members:
         return ""
 
-    group_id = _gid(members[0])
-    last = _checked_at(db, group_id)
-
-    if last is not None and last.tzinfo is None:
-        last = last.replace(tzinfo=timezone.utc)
-
-    if last is None or datetime.now(timezone.utc) - last > RECHECK_AFTER:
-        try:
-            check_online(db, members[0])
-        except ProcurementError as exc:
-            return f"Online prices not checked ({exc})"
+    try:
+        check_online(db, members[0])
+    except ProcurementError as exc:
+        log.warning("fresh online price check unavailable: %s", exc)
+        return f"Online prices not checked ({exc})"
 
     return ""
 
 
 def online_matches(db: Session, members: list[PurchaseRequest]) -> tuple[dict, str]:
-    """First-accept mode: items priced online at or below catalog price."""
+    """First-accept mode: use only prices from the fresh approval check."""
     if not members:
         return {}, ""
 
     note = ensure_online_checked(db, members)
 
     if note:
-        note += "; everything goes to vendors."
+        # Do not fall back to stale OnlinePrice rows when a fresh search fails.
+        return {}, note + "; everything goes to vendors."
 
     best = _best_online(db, _gid(members[0]))
     matches = {}
