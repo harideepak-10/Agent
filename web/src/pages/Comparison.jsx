@@ -132,13 +132,17 @@ export default function Comparison({ prs, onChange }) {
     return <span className="chip bad">Nobody had it. Back on the list</span>;
   };
 
+  // An approved online request is not still awaiting approval. It is waiting
+  // for the team to complete the purchase using the "Mark bought" action.
   const status = pending.length
     ? <span className="chip wait">Waiting for approval</span>
-    : plan.rows.some((r) => r.state === "accepted")
-      ? <span className="chip wait">Confirm vendor orders</span>
-      : plan.rows.every((r) => ["ordered", "bought"].includes(r.state))
-        ? <span className="chip done">All ordered</span>
-        : <span className="chip">In progress</span>;
+    : onlinePr?.status === "approved"
+      ? <span className="chip wait">Waiting to be bought</span>
+      : plan.rows.some((r) => r.state === "accepted")
+        ? <span className="chip wait">Confirm vendor orders</span>
+        : plan.rows.every((r) => ["ordered", "bought"].includes(r.state))
+          ? <span className="chip done">All ordered</span>
+          : <span className="chip">In progress</span>;
 
   return (
     <article
