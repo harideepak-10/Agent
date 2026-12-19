@@ -122,6 +122,17 @@ class Settings:
     auto_create_requests: bool = os.getenv("AUTO_CREATE_REQUESTS", "true").lower() == "true"
     max_photo_mb: int = int(os.getenv("MAX_PHOTO_MB", "10"))
 
+    # --- Listing Builder / Guesty ---
+    guesty_client_id: str = os.getenv("GUESTY_CLIENT_ID", "")
+    guesty_client_secret: str = os.getenv("GUESTY_CLIENT_SECRET", "")
+    guesty_api_base: str = os.getenv("GUESTY_API_BASE", "https://open-api.guesty.com/v1").rstrip("/")
+    guesty_base_price: float = float(os.getenv("GUESTY_BASE_PRICE", "0"))
+    guesty_timezone: str = os.getenv("GUESTY_TIMEZONE", "")
+    guesty_min_nights: int = int(os.getenv("GUESTY_MIN_NIGHTS", "1"))
+    guesty_max_nights: int = int(os.getenv("GUESTY_MAX_NIGHTS", "45"))
+    listing_notification_email: str = os.getenv("LISTING_NOTIFICATION_EMAIL", "")
+    google_drive_api_key: str = os.getenv("GOOGLE_DRIVE_API_KEY", "")
+
     # --- email (SMTP) ---
     smtp_host: str = os.getenv("SMTP_HOST", "")
     smtp_port: int = int(os.getenv("SMTP_PORT", "587"))

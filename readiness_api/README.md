@@ -115,6 +115,35 @@ name, request number, link).
 `app/stores/__init__.py` documents the two calls the connector makes (create order, get order). Adapt
 `RestStore` for your store's real API. Stores can push updates to `/webhooks/store`.
 
+## Listing Builder Agent
+
+The Listing Builder is available from each property's **Listing Builder** tab (admin / manager). It creates a reviewable draft from saved property facts, stores multiple drafts, supports manual edits, and keeps listing photos with the database so they survive deploys. Uploaded photos can be replaced before sending the draft to Guesty. Publicly shared Google Drive folders can be imported when `GOOGLE_DRIVE_API_KEY` is configured. Private Drive folders require a separate OAuth/service-account setup.
+
+Workflow: generate draft → edit and add real property photos → approve → create the listing in Guesty as **unlisted** → explicitly choose **Go live** → email the listing optimization team. The API never automatically makes a new Guesty listing visible to guests.
+
+| Action | Endpoint |
+|---|---|
+| List drafts for a property | `GET /properties/{id}/listings` |
+| Generate and save a draft | `POST /properties/{id}/listings/generate` |
+| Read / edit a draft | `GET/PATCH /listing-drafts/{id}` |
+| Approve | `POST /listing-drafts/{id}/approve` |
+| Upload photo / add HTTPS photo URL | `POST /listing-drafts/{id}/photos` · `POST /listing-drafts/{id}/photos/link` |
+| Import a public Drive folder | `POST /listing-drafts/{id}/photos/import-drive` |
+| Edit / reorder / delete photos | `PATCH/DELETE /listing-drafts/{id}/photos/{photo_id}` · `POST /listing-drafts/{id}/photos/reorder` |
+| Create unlisted Guesty listing | `POST /listing-drafts/{id}/publish` |
+| Make the Guesty listing live | `POST /listing-drafts/{id}/go-live` |
+| Notify Angel Host / listing optimization | `POST /listing-drafts/{id}/notify-angel-host` |
+
+Set these environment variables before using external integrations:
+
+- `GUESTY_CLIENT_ID` and `GUESTY_CLIENT_SECRET`: Guesty Open API OAuth credentials.
+- `GUESTY_BASE_PRICE`: optional prefill for new drafts; each property's actual nightly rate must be reviewed and saved on its draft before publishing.
+- `GUESTY_TIMEZONE`, `GUESTY_MIN_NIGHTS`, `GUESTY_MAX_NIGHTS`: optional defaults for new drafts. Each listing stores its own timezone, rate and currency; the local IANA timezone and nightly rate must be confirmed before publishing. Currency is prefilled from the property's country.
+- `GOOGLE_DRIVE_API_KEY`: enables import from folders shared as **Anyone with the link**.
+- `LISTING_NOTIFICATION_EMAIL`: the Angel Host / listing optimization recipient. SMTP must also be configured (`SMTP_HOST`, `SMTP_FROM`, etc.).
+
+Guesty API references: [OAuth authentication](https://open-api-docs.guesty.com/reference/authentication-2), [create a listing](https://open-api-docs.guesty.com/reference/propertieslistingcreate), [update listing descriptions](https://open-api-docs.guesty.com/docs/listing-descriptions), and [list / unlist properties](https://open-api-docs.guesty.com/docs/list-and-unlist-properties).
+
 ## AI
 
 With `ANTHROPIC_API_KEY` (or Groq) set, the analysis also reads inspector notes and adds items the checklist

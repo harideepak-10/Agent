@@ -140,6 +140,8 @@ class Property(Base):
         back_populates="property", cascade="all, delete-orphan", order_by="OnboardingStep.position")
     order_snapshots: Mapped[list["OrderRecordSnapshot"]] = relationship(
         back_populates="property", cascade="all, delete-orphan", order_by="OrderRecordSnapshot.id")
+    listing_drafts: Mapped[list["ListingDraft"]] = relationship(
+        back_populates="property", cascade="all, delete-orphan", order_by="ListingDraft.updated_at.desc()")
 
     @property
     def address(self) -> str:
@@ -479,4 +481,57 @@ class OrderRecordSnapshot(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     property: Mapped[Property] = relationship(back_populates="order_snapshots")
-    
+
+
+class ListingDraft(Base):
+    """A reviewable property listing draft. Publishing is an explicit later action."""
+    __tablename__ = "listing_drafts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    property_id: Mapped[int] = mapped_column(ForeignKey("properties.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(200), default="")
+    nickname: Mapped[str] = mapped_column(String(64), default="")
+    summary: Mapped[str] = mapped_column(Text, default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    property_type: Mapped[Optional[str]] = mapped_column(String(80))
+    location: Mapped[dict] = mapped_column(JSON, default=dict)
+    accommodation: Mapped[dict] = mapped_column(JSON, default=dict)
+    amenities: Mapped[list] = mapped_column(JSON, default=list)
+    check_in_features: Mapped[list] = mapped_column(JSON, default=list)
+    missing_information: Mapped[list] = mapped_column(JSON, default=list)
+    content_status: Mapped[str] = mapped_column(String(20), default="draft")
+    generation_method: Mapped[str] = mapped_column(String(30), default="template")
+    ai_used: Mapped[bool] = mapped_column(Boolean, default=False)
+    nightly_rate: Mapped[Optional[float]] = mapped_column(Float)
+    currency: Mapped[Optional[str]] = mapped_column(String(3))
+    timezone: Mapped[Optional[str]] = mapped_column(String(80))
+    min_nights: Mapped[int] = mapped_column(Integer, default=1)
+    max_nights: Mapped[int] = mapped_column(Integer, default=45)
+    status: Mapped[str] = mapped_column(String(20), default="draft", index=True)  # draft | approved | published | rejected
+    approved_by: Mapped[Optional[str]] = mapped_column(String(200))
+    approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    guesty_listing_id: Mapped[Optional[str]] = mapped_column(String(100), index=True)
+    guesty_published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    guesty_response: Mapped[Optional[dict]] = mapped_column(JSON)
+    angel_host_notified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    property: Mapped[Property] = relationship(back_populates="listing_drafts")
+    photos: Mapped[list["ListingPhoto"]] = relationship(
+        back_populates="listing", cascade="all, delete-orphan", order_by="ListingPhoto.position, ListingPhoto.id")
+
+
+class ListingPhoto(Base):
+    """A listing photo uploaded to app storage or referenced from an externally accessible URL."""
+    __tablename__ = "listing_photos"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    listing_id: Mapped[int] = mapped_column(ForeignKey("listing_drafts.id", ondelete="CASCADE"), index=True)
+    storage_key: Mapped[Optional[str]] = mapped_column(String(500))
+    source_url: Mapped[Optional[str]] = mapped_column(String(2000))
+    source_type: Mapped[str] = mapped_column(String(20), default="upload")  # upload | google_drive | external
+    caption: Mapped[Optional[str]] = mapped_column(String(300))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    is_cover: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    listing: Mapped[ListingDraft] = relationship(back_populates="photos")

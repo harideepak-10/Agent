@@ -17,6 +17,16 @@ from ..models import Property
 log = logging.getLogger(__name__)
 
 
+# Common amenities that the model must never claim unless the property record supports them.
+UNVERIFIED_FEATURE_TERMS = (
+    "wifi", "wi-fi", "swimming pool", "pool", "parking", "air conditioning", "air-conditioning",
+    "balcony", "ocean view", "sea view", "mountain view", "city view", "gym", "fitness centre",
+    "fitness center", "hot tub", "jacuzzi", "fireplace", "washer", "washing machine", "dryer",
+    "dishwasher", "elevator", "lift", "pet friendly", "pets allowed", "breakfast", "beach access",
+    "garden", "terrace", "rooftop", "workspace", "dedicated workspace", "television", "smart tv",
+)
+
+
 SYSTEM_PROMPT = """
 You are a professional short-term rental listing content specialist.
 
@@ -167,13 +177,23 @@ def _fallback_draft(data: dict) -> dict:
 
 
 def _nickname(data: dict) -> str:
-    """Generate a predictable internal listing nickname."""
-    code = re.sub(r"[^A-Za-z0-9-]", "", data["property_code"]).upper()
-    city = re.sub(r"[^A-Za-z0-9]", "", data["location"]["city"]).upper()
+    """Create a short stable internal nickname (Guesty accepts at most 20 chars).
 
+    Prefer the property's code, a three-letter city marker and a short name suffix.
+    Example: A37313-TOR-BAY617.
+    """
+    code = re.sub(r"[^A-Za-z0-9]", "", data.get("property_code", "")).upper()
+    city = re.sub(r"[^A-Za-z0-9]", "", data.get("location", {}).get("city", "")).upper()[:3]
+    name = re.sub(r"[^A-Za-z0-9]", "", data.get("property_name", "")).upper()
+    if code and city and name:
+        # Reserve space for separators and the city marker.
+        code_part = code[:7]
+        suffix = name[-7:]
+        candidate = f"{code_part}-{city}-{suffix}"
+        return candidate[:20].rstrip("-")
     if code and city:
-        return f"{code}-{city}"
-    return code or city or "PROPERTY-LISTING"
+        return f"{code[:16]}-{city}"[:20].rstrip("-")
+    return (code or city or "PROPERTY")[:20]
 
 
 def _validate_ai_result(result: dict, data: dict) -> dict:
@@ -204,6 +224,7 @@ def _validate_ai_result(result: dict, data: dict) -> dict:
     result["amenities"] = data["amenities"]
     result["check_in_features"] = data["check_in_features"]
     result["nickname"] = _nickname(data)
+    result["property_type"] = data["property_type"] or "Property"
     result["content_status"] = "draft"
 
     for field in ("title", "summary", "description", "property_type"):
@@ -211,10 +232,27 @@ def _validate_ai_result(result: dict, data: dict) -> dict:
             raise ValueError(f"Invalid AI listing field: {field}")
 
     for field in ("amenities", "check_in_features", "missing_information"):
-        if not isinstance(result[field], list):
+        if not isinstance(result[field], list) or any(not isinstance(x, str) for x in result[field]):
             raise ValueError(f"Invalid AI listing field: {field}")
 
+    # Only database-backed amenities are exposed; generated claims stay in copy text.
+    result["amenities"] = data["amenities"]
+    result["check_in_features"] = data["check_in_features"]
+    result["missing_information"] = [x.strip()[:120] for x in result["missing_information"] if x.strip()]
+    result["title"] = result["title"].strip()[:200]
+    result["summary"] = result["summary"].strip()
+    result["description"] = result["description"].strip()
     return result
+
+
+def _has_unsupported_feature_claim(result: dict, data: dict) -> bool:
+    """Conservatively reject common amenity claims absent from the property record."""
+    text = " ".join(result.get(field, "") for field in ("title", "summary", "description")).lower()
+    supported = " ".join(data.get("amenities", []) + data.get("check_in_features", [])).lower()
+    for feature in UNVERIFIED_FEATURE_TERMS:
+        if re.search(r"\b" + re.escape(feature) + r"\b", text) and feature not in supported:
+            return True
+    return False
 
 
 def generate_listing_draft(prop: Property) -> dict:
@@ -242,6 +280,13 @@ def generate_listing_draft(prop: Property) -> dict:
         )
 
         result = _validate_ai_result(result, data)
+        if _has_unsupported_feature_claim(result, data):
+            return {
+                **fallback,
+                "generation_method": "template_fallback",
+                "ai_used": False,
+                "warning": "AI draft contained an amenity not verified in the property record. A factual template draft was used instead.",
+            }
 
         return {
             **result,
