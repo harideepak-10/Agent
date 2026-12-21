@@ -289,3 +289,26 @@ def test_catalog_search_name_is_sent_to_the_online_check(client, sent, monkeypat
     client.post(f"/purchase-requests/{pr['id']}/online-prices")
     assert '"search_for": "Prestige PKOSS 1.5L kettle"' in seen[0]
     assert seen[0].count("search_for") == 1                     # only items that have one
+
+
+def test_send_vendor_request_is_separate_from_buying_plan_approval(client, sent, first_accept):
+    """A direct vendor request sends only that vendor's draft; other paths stay pending."""
+    pid = setup(client)
+    prs = by_vendor(client, pid)
+    target = prs["Goa Home Supplies"]
+    other = prs["Panjim Traders"]
+
+    response = client.post(
+        f"/purchase-requests/{target['id']}/send-vendor",
+        json={},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "sent"
+    assert client.get(f"/purchase-requests/{other['id']}").json()["status"] == "pending_approval"
+    assert len(sent) == 1
+    assert sent[0][1] == "v0@example.com"
+
+    # Sending a vendor request must not decide/close the online marketplace path.
+    plan = client.get(f"/purchase-requests/{target['id']}/plan").json()
+    assert plan["deciding"] is True

@@ -177,6 +177,14 @@ def cancel(body: RejectIn, pr: PurchaseRequest = Depends(get_pr), db: Session = 
     return _done(db, pr)
 
 
+@router.post("/purchase-requests/{request_id}/send-vendor", response_model=PurchaseRequestOut,
+             summary="Send this vendor request directly without approving the full buying plan")
+def send_vendor(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
+                user: User = Depends(staff)):
+    _guard(procurement.send_vendor_request, pr, user.name)
+    return _done(db, pr)
+
+
 @router.post("/purchase-requests/{request_id}/resend", response_model=PurchaseRequestOut,
              summary="Send again (e.g. after fixing email / WhatsApp settings)")
 def resend(body: ApproveIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),

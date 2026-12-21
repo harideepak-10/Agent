@@ -484,6 +484,28 @@ function Decide({ plan, first, onDone, reload }) {
     }
   };
 
+  // Separate from Confirm selections: this sends only the selected vendor's
+  // existing request. Online marketplace choices remain independent.
+  const sendVendorRequest = (vendor) => open((close) => (
+    <Modal
+      title={`Send request to ${vendor.vendor}?`}
+      ok="Send request"
+      onClose={close}
+      text={`This sends the items in ${vendor.number} directly to ${vendor.vendor}. It does not approve or confirm the other items in this buying plan.`}
+      onSubmit={async () => {
+        const result = await post(
+          `/purchase-requests/${vendor.request_id}/send-vendor`,
+          {}
+        );
+        if (result.status !== "sent") {
+          throw new Error("The vendor request was not sent. Check the vendor contact details and communication settings.");
+        }
+        toast(`Request sent to ${vendor.vendor}`);
+        onDone();
+      }}
+    />
+  ));
+
   return (
     <article className="pr plan attention">
       <div className="pr-head">
@@ -644,6 +666,32 @@ function Decide({ plan, first, onDone, reload }) {
             Check online prices again
           </button>
         </div>
+      )}
+
+      {staff && cols.some((vendor) => !vendor.buy_online) && (
+        <section className="panel" style={{ marginTop: 14 }}>
+          <strong>Send a separate request to a vendor</strong>
+          <p className="muted" style={{ margin: "4px 0 10px" }}>
+            This sends that vendor's request directly. It does not block or change the online marketplace selections above.
+          </p>
+          <div className="pr-actions">
+            {cols.filter((vendor) => !vendor.buy_online).map((vendor) => (
+              vendor.status === "sent" ? (
+                <span className="chip wait" key={vendor.request_id}>
+                  {vendor.vendor}: awaiting response
+                </span>
+              ) : vendor.status === "pending_approval" ? (
+                <button
+                  className="btn secondary sm"
+                  key={vendor.request_id}
+                  onClick={() => sendVendorRequest(vendor)}
+                >
+                  Send request to {vendor.vendor}
+                </button>
+              ) : null
+            ))}
+          </div>
+        </section>
       )}
 
       {modal}
