@@ -7,7 +7,7 @@ import { Field, formToObject, Modal, money, PR_LABEL, PrChip, qty, useModal, use
 import { AdminNote, ApprovalHistory, FlagChips, Shipments } from "./PlanChecks";
 
 const TRACK = [["confirmed", "Confirmed"], ["dispatched", "Dispatched"], ["delivered", "Delivered"], ["installed", "Installed"]];
-const NEXT = { confirmed: ["dispatched", "delivered"], dispatched: ["delivered"] };
+const NEXT = { confirmed: ["dispatched"] };
 
 export default function PrCard({ pr, onChange, showProperty = false, inGroup = false }) {
   const { can } = useAuth();
@@ -196,26 +196,48 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
     </Modal>
   ));
 
+  // Courier details are collected once, when a confirmed order is dispatched.
+  // After dispatch, the tracking agent updates delivery automatically; staff keep
+  // a simple manual fallback if the courier never sends a final delivery scan.
   const status = () => open((close) => (
-    <Modal title={`Update ${pr.number}`} ok="Save update" onClose={close}
+    <Modal title={`Dispatch ${pr.number}`} ok="Save dispatch details" onClose={close}
       onSubmit={async (fd) => {
-        await post(`/purchase-requests/${pr.id}/status`, formToObject(fd));
-        done("Delivery updated");
+        const payload = formToObject(fd);
+        if (payload.status === "dispatched" && !payload.tracking_number) {
+          throw new Error("Enter the courier tracking number (AWB) to enable automatic tracking.");
+        }
+        await post(`/purchase-requests/${pr.id}/status`, payload);
+        done("Dispatch details saved. The tracking agent can now monitor this shipment.");
       }}>
       <div className="grid">
         <Field name="status" label="Status"
           options={[
-            [pr.status, `No change (${PR_LABEL[pr.status]})`],
-            ...(NEXT[pr.status] || []).map((s) => [s, PR_LABEL[s]]),
+            ["confirmed", "No change (Confirmed)"],
+            ["dispatched", "Dispatched"],
           ]}
-          wide />
-        <Field name="carrier" label="Courier" value={pr.carrier} />
-        <Field name="tracking_number" label="Courier tracking number (AWB)" value={pr.tracking_number} />
-        <Field name="tracking_url" label="Tracking link" type="url" value={pr.tracking_url} wide />
-        <Field name="eta" label="Expected delivery" value={pr.eta} />
+          value="dispatched" wide />
+        <Field name="carrier" label="Courier" value={pr.carrier} required />
+        <Field name="tracking_number" label="Courier tracking number (AWB)" value={pr.tracking_number} required />
+        <Field name="tracking_url" label="Tracking link (optional)" type="url" value={pr.tracking_url} wide />
+        <Field name="eta" label="Expected delivery (optional)" type="date" value={pr.eta} />
         <Field name="note" label="Note" />
       </div>
     </Modal>
+  ));
+
+  const markDelivered = () => open((close) => (
+    <Modal title={`Mark ${pr.number} as delivered?`}
+      text={`This is a manual fallback if courier tracking has not reported delivery. ${
+        pr.carrier ? `Courier: ${pr.carrier}. ` : ""
+      }${pr.tracking_number ? `Tracking number: ${pr.tracking_number}.` : ""} Existing tracking details will be kept.`}
+      ok="Mark delivered" onClose={close}
+      onSubmit={async () => {
+        await post(`/purchase-requests/${pr.id}/status`, {
+          status: "delivered",
+          note: "Marked delivered manually",
+        });
+        done("Marked delivered");
+      }} />
   ));
 
   const install = () => open((close) => (
@@ -269,7 +291,7 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
           dispatched: (
             <>
               {trackBtn}
-              <B kind="primary" onClick={status}>Update delivery</B>
+              <B kind="primary" onClick={markDelivered}>Mark delivered</B>
             </>
           ),
           delivered: <B kind="primary" onClick={install}>Mark installed</B>,
@@ -333,7 +355,7 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
                 </B>
               )}
               {trackBtn}
-              <B kind="primary" onClick={status}>Update delivery</B>
+              <B kind="primary" onClick={markDelivered}>Mark delivered</B>
             </>
           ),
           delivered: <B kind="primary" onClick={install}>Mark installed</B>,

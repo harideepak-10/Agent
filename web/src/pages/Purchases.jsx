@@ -8,39 +8,34 @@ import PrCard from "./PrCard";
 import { useAuth } from "../auth";
 
 const FILTERS = [
-  ["all", "All"],
-  ["needs_action", "Need Approvals"],
+  ["needs_action", "Needs approval"],
+  ["approved", "Ready to buy"],
+  ["sent", "Waiting for vendor"],
   ["confirmed", "Confirmed"],
   ["dispatched", "Dispatched"],
   ["delivered", "Delivered"],
-];
-
-// The All tab intentionally excludes the retired Ready to Buy and Installed
-// views. Vendor requests awaiting a reply are represented by `sent`.
-const ALL_STATUSES = [
-  "pending_approval",
-  "quote_review",
-  "sent",
-  "confirmed",
-  "dispatched",
-  "delivered",
+  ["installed", "Installed"],
+  ["all", "All"],
 ];
 
 export default function Purchases() {
   const [params, setParams] = useSearchParams();
-  const status = params.get("status") || "all";
+  const status = params.get("status") || "needs_action";
 
   const { data, error, reload } = useLoad(async () => {
-    const statuses = status === "all"
-      ? ALL_STATUSES
-      : status === "needs_action"
-        ? ["pending_approval", "quote_review", "sent"]
-        : [status];
+    if (status === "needs_action") {
+      const parts = await Promise.all(
+        ["pending_approval", "quote_review"].map((s) =>
+          get(`/purchase-requests?status=${s}`)
+        )
+      );
 
-    const parts = await Promise.all(
-      statuses.map((value) => get(`/purchase-requests?status=${value}`))
+      return parts.flat();
+    }
+
+    return get(
+      `/purchase-requests${status === "all" ? "" : `?status=${status}`}`
     );
-    return parts.flat();
   }, [status]);
 
   const groups = data ? groupRequests(data) : [];
@@ -109,9 +104,9 @@ export default function Purchases() {
       ) : (
         <div className="panel empty">
           {status === "needs_action"
-            ? "No purchase requests are waiting for approval or a vendor response."
-            : status === "all"
-              ? "No purchase requests to display."
+            ? "No buying plans are waiting for approval."
+            : status === "approved"
+              ? "No approved purchases are waiting to be bought."
               : "No purchase requests here."}
         </div>
       )}

@@ -1826,37 +1826,6 @@ def remind_vendor(pr: PurchaseRequest) -> bool:
     return bool(sent)
 
 
-def send_vendor_request(
-    pr: PurchaseRequest,
-    actor: str,
-) -> PurchaseRequest:
-    """Send a vendor request directly, without requiring buying-plan approval."""
-    if pr.buy_online or pr.channel == Channel.online_store:
-        raise ProcurementError(
-            f"{pr.number} is an online purchase; it cannot be sent to a vendor"
-        )
-
-    if pr.status != PRStatus.pending_approval:
-        raise ProcurementError(
-            f"{pr.number} is {pr.status.value}; a vendor request can only be sent from a draft request"
-        )
-
-    send_to_vendor(pr)
-
-    if pr.status != PRStatus.sent:
-        raise ProcurementError(
-            "The vendor request could not be sent. Check the vendor's email/WhatsApp details and channel settings."
-        )
-
-    event(
-        pr,
-        "vendor_request_sent_directly",
-        f"team:{actor}",
-        "Vendor request sent directly without approving the full buying plan.",
-    )
-    return pr
-
-
 def resend(
     pr: PurchaseRequest,
     actor: str,
