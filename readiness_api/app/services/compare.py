@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..llm import AnthropicClient, get_llm
 from ..marketplaces import STORE_LABELS, Country, country_code, profile, store_label
-from ..models import OnlinePrice, PRStatus, PurchaseRequest
+from ..models import Channel, OnlinePrice, PRStatus, PurchaseRequest
 from .procurement import CLOSED, ProcurementError, group_members, line_key
 
 log = logging.getLogger(__name__)
@@ -375,7 +375,7 @@ def options(db: Session, members: list[PurchaseRequest]) -> dict[str, dict]:
                 "offers": [],
             })
 
-            if line.available is not False:
+            if m.channel != Channel.online_store and line.available is not False:
                 # Compare a vendor's submitted quote after they have replied.
                 # Vendors that have not replied remain at the catalog estimate.
                 vendor_price = line.unit_price_estimate
@@ -383,6 +383,9 @@ def options(db: Session, members: list[PurchaseRequest]) -> dict[str, dict]:
                     vendor_price = line.unit_price_quoted
 
                 option["vendors"][str(m.id)] = vendor_price
+
+            if m.channel == Channel.online_store:
+                continue
 
             if line.available is False:
                 state = "cant"
@@ -671,9 +674,14 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
         for m in vendor_members
     )
 
+    manual_online_only = bool(vendor_members) and not any(
+        m.channel != Channel.online_store for m in vendor_members
+    )
+
     ready = deciding and (
         has_pending_drafts
         or replied_all
+        or manual_online_only
         or (
             reply_by is not None
             and reply_by <= datetime.now(timezone.utc)
@@ -693,6 +701,7 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
                 "status": m.status.value,
             }
             for m in vendor_members
+            if m.channel != Channel.online_store
         ],
         "group_id": group_id,
         "currency": pr.currency,

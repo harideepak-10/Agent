@@ -315,14 +315,19 @@ def carts(db: Session, prop: Property) -> list[dict]:
                 "cart_link": None, "note": "Add each item from its link, then check out yourself."}
         if "amazon" in store.lower():
             parts, ok = [], True
-            for n, i in enumerate(items, 1):
-                link = i["link"] or ""
+            for i in items:
+                link = (i["link"] or "").strip()
+                if not link:
+                    # Alternative vendor requests can share the same store label but may not
+                    # have a product URL. Keep those out of the pre-filled cart.
+                    continue
                 m = ASIN.search(link)
-                # an ASIN only works on the Amazon site it came from, so links from another country's site don't count
-                if not m or amazon_site not in urlparse(link).netloc.lower():
+                host = urlparse(link).netloc.lower().removeprefix("www.")
+                # A product URL from another country's Amazon site must never enter this cart.
+                if not m or host != amazon_site:
                     ok = False
                     break
-                parts.append(f"ASIN.{n}={m.group(1)}&Quantity.{n}={int(i['qty'])}")
+                parts.append(f"ASIN.{len(parts) + 1}={m.group(1)}&Quantity.{len(parts) + 1}={int(i['qty'])}")
             if ok and parts:
                 cart["cart_link"] = f"{cart_url}?{'&'.join(parts)}"
                 cart["note"] = "Opens an Amazon cart with these items. Review it and check out yourself."

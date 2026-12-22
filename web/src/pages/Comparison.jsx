@@ -2,7 +2,7 @@
 import { get, post } from "../api";
 import { STAFF, useAuth } from "../auth";
 import Icon from "../icons";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Field, Loading, Modal, money, qty, useLoad, useModal, useToast } from "../ui";
 import PrCard from "./PrCard";
 import { AdminNote, ApprovalHistory, FlagChips } from "./PlanChecks";
@@ -39,13 +39,21 @@ export default function Comparison({ prs, onChange }) {
   const cur = plan.currency;
 
   const pending = members.filter((p) => p.status === "pending_approval");
-  const vendorPrs = members.filter((p) => !p.buy_online);
+  const vendorPrs = members.filter(
+    (p) => !p.buy_online && p.channel !== "online_store"
+  );
   const onlinePr = members.find((p) => p.buy_online && !CLOSED.includes(p.status));
   const vendorNames = vendorPrs.map((p) => p.vendor_name);
-  const bestPrice = vendorPrs.some((p) => p.pricing === "best_price");
+  // A no-local-vendor plan uses a hidden online-store placeholder to retain
+  // the approval and comparison lifecycle, not as a real vendor option.
+  const bestPrice = members.some(
+    (p) => !p.buy_online && p.pricing === "best_price"
+  );
 
   // New best-price flow goes directly to Decide, including pending draft requests.
-  if (bestPrice && plan.deciding) {
+  const noLocalVendorPlan = bestPrice && vendorPrs.length === 0;
+
+  if (bestPrice && plan.deciding && (!noLocalVendorPlan || pending.length === 0)) {
     return (
       <Decide
         plan={plan}
@@ -160,7 +168,7 @@ export default function Comparison({ prs, onChange }) {
             Buying plan · {plan.rows.length} item{plan.rows.length === 1 ? "" : "s"}
           </h3>
           <div className="pr-meta">
-            {vendorNames.length ? `Vendors: ${vendorNames.join(", ")}` : "No vendor in this city"}
+            {vendorNames.length ? `Vendors: ${vendorNames.join(", ")}` : "No matching vendor found"}
             {plan.online_saving > 0 && ` · ${money(plan.online_saving, cur)} saved online`}
             {plan.waiting_for.length > 0 && ` · waiting for ${plan.waiting_for.join(", ")}`}
           </div>
@@ -218,7 +226,7 @@ export default function Comparison({ prs, onChange }) {
         {plan.sites?.length > 0 && ` Shops checked: ${plan.sites.join(", ")}.`}
       </p>
 
-      {staff && pending.length > 0 && !bestPrice && (
+      {staff && pending.length > 0 && (!bestPrice || noLocalVendorPlan) && (
         <div className="pr-actions" style={{ marginTop: 12 }}>
           <button
             className="btn primary sm"
@@ -349,6 +357,8 @@ function Decide({ plan, first, onDone, reload }) {
   const toast = useToast();
   const [modal, open] = useModal();
   const [choice, setChoice] = useState({});
+  const [onlineChecked, setOnlineChecked] = useState(Boolean(plan.online_checked_at));
+  const autoCheckStarted = useRef(false);
   const cur = plan.currency;
 
   const cols = plan.vendor_columns.filter(
@@ -472,17 +482,28 @@ function Decide({ plan, first, onDone, reload }) {
       </Modal>
     ));
 
-  const checkOnline = async () => {
-    toast("Checking online prices… this can take up to a minute");
+  const checkOnline = async (quiet = false) => {
+    if (!quiet) toast("Checking online prices… this can take up to a minute");
 
     try {
       await post(`/purchase-requests/${first.id}/online-prices`);
-      toast("Online prices updated");
+      setOnlineChecked(true);
+      if (!quiet) toast("Online prices updated");
       reload();
     } catch (e) {
-      toast(e.message, "error");
+      if (!quiet) toast(e.message, "error");
+      else toast(`Online price check failed: ${e.message}`, "error");
     }
   };
+
+  // A no-local-vendor plan has no marketplace data until the AI search runs.
+  // Run it once automatically when the decision screen first opens.
+  useEffect(() => {
+    if (!plan.online_checked_at && !autoCheckStarted.current) {
+      autoCheckStarted.current = true;
+      void checkOnline(true);
+    }
+  }, [first.id]);
 
   return (
     <article className="pr plan attention">
@@ -510,9 +531,11 @@ function Decide({ plan, first, onDone, reload }) {
             <tr>
               <th>Item</th>
               <th className="num">Catalog</th>
-              {cols.map((v) => (
-                <th key={v.request_id} className="num">{v.vendor}</th>
-              ))}
+              {cols.length ? cols.map((v) => (
+                <th key={v.request_id} className="num">{v.vendor} price</th>
+              )) : (
+                <th className="num">Vendor prices</th>
+              )}
               <th className="num">Online prices</th>
               <th>Buy from</th>
             </tr>
@@ -533,7 +556,7 @@ function Decide({ plan, first, onDone, reload }) {
 
                   <td className="num">{money(o.estimate, cur)}</td>
 
-                  {cols.map((v) => {
+                  {cols.length ? cols.map((v) => {
                     const offer = o.offers.find(
                       (x) => x.request_id === v.request_id
                     );
@@ -547,32 +570,33 @@ function Decide({ plan, first, onDone, reload }) {
                       >
                         {!offer
                           ? "—"
-                          : offer.state === "price"
-                            ? (
+                          : offer.state === "cant"
+                            ? <span className="muted">Can't supply</span>
+                            : (
                               <>
-                                {money(offer.price, cur)}
-                                {offer.price > o.estimate && (
+                                {money(offer.price ?? o.estimate, cur)}
+                                <div className="muted">
+                                  {offer.state === "price"
+                                    ? "Vendor quote"
+                                    : offer.state === "waiting"
+                                      ? "Catalog price · awaiting quote"
+                                      : "Catalog price"}
+                                </div>
+                                {offer.price != null && offer.price > o.estimate && (
                                   <div className="muted">Above catalog</div>
                                 )}
                               </>
-                            )
-                            : (
-                              <span className="muted">
-                                {offer.state === "cant"
-                                  ? "Can't supply"
-                                  : offer.state === "waiting"
-                                    ? "Waiting"
-                                    : "—"}
-                              </span>
                             )}
                       </td>
                     );
-                  })}
+                  }) : (
+                    <td className="num muted">No local vendor</td>
+                  )}
 
                   <td className="num">
                     <OnlinePrices
                       row={o}
-                      checked={plan.online_checked_at}
+                      checked={onlineChecked || plan.online_checked_at}
                       cur={cur}
                     />
                   </td>
@@ -621,7 +645,7 @@ function Decide({ plan, first, onDone, reload }) {
               <td className="num">
                 <strong>{money(plan.estimate_total, cur)}</strong>
               </td>
-              {cols.map((v) => <td key={v.request_id} />)}
+              {cols.length ? cols.map((v) => <td key={v.request_id} />) : <td />}
               <td />
               <td><strong>{money(total, cur)}</strong></td>
             </tr>
@@ -630,9 +654,9 @@ function Decide({ plan, first, onDone, reload }) {
       </div>
 
       <p className="muted">
-        Choose a vendor or a specific online marketplace for each item.
-        Vendor selections use the vendor's accepted price (or catalog price when no quote is provided).
-        Online selections use the selected marketplace's displayed price.
+        {cols.length
+          ? "Choose a vendor or a specific online marketplace for each item. Vendor selections use the vendor's accepted price (or catalog price when no quote is provided). Online selections use the selected marketplace's displayed price."
+          : "No active vendors are registered for these item categories. The AI checks the supported online marketplaces; any available prices appear above for selection."}
       </p>
 
       {staff && (
@@ -640,7 +664,7 @@ function Decide({ plan, first, onDone, reload }) {
           <button className="btn primary sm" onClick={confirm}>
             Confirm selections
           </button>
-          <button className="btn ghost sm" onClick={checkOnline}>
+          <button className="btn ghost sm" onClick={() => checkOnline(false)}>
             Check online prices again
           </button>
         </div>

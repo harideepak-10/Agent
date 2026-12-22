@@ -282,8 +282,9 @@ def vendors_for(
     prop: Property,
     categories: set[str],
     quoting_only: bool = False,
+    include_all_cities: bool = False,
 ) -> list[Vendor]:
-    """Active vendors serving the property's city and categories."""
+    """Return active category-matching vendors, optionally across all cities."""
     city = (prop.city or "").strip().lower()
     out = []
 
@@ -302,19 +303,29 @@ def vendors_for(
             for city_name in (vendor.cities or [])
         ]
 
-        if cities and city not in cities:
+        # Best-price buying plans are comparison workflows: show every
+        # category-matching vendor, including vendors registered in other
+        # cities. First-accept workflows retain the property's city filter.
+        if not include_all_cities and cities and city not in cities:
             continue
 
-        vendor_categories = [
-            category.lower()
-            for category in (vendor.categories or ["*"])
-        ]
+        # In best-price mode the user explicitly compares every active
+        # registered supplier, including suppliers from other cities and
+        # suppliers whose category labels do not exactly match the catalog's
+        # category wording. The team makes the final per-item selection.
+        # Keep category filtering for first_accept, where requests are sent
+        # only to local suppliers that serve the item's category.
+        if not include_all_cities:
+            vendor_categories = [
+                category.lower().strip()
+                for category in (vendor.categories or ["*"])
+            ]
 
-        if "*" not in vendor_categories and not any(
-            category.lower() in vendor_categories
-            for category in categories
-        ):
-            continue
+            if "*" not in vendor_categories and not any(
+                category.lower().strip() in vendor_categories
+                for category in categories
+            ):
+                continue
 
         out.append(vendor)
 
@@ -333,7 +344,7 @@ def create_request(
     check_open: bool = True,
     buy_online: bool = False,
 ) -> PurchaseRequest:
-    if not vendor.active and not buy_online:
+    if not vendor.active and not buy_online and vendor.notes != ONLINE_MARK:
         raise ProcurementError(f"Vendor {vendor.name} is inactive")
 
     bad = [
@@ -479,18 +490,21 @@ def create_group(
     group_id = uuid.uuid4().hex
 
     if not vendors:
-        return [
-            create_request(
-                db,
-                prop,
-                online_vendor(db),
-                findings,
-                requested_by,
-                group_id=group_id,
-                check_open=False,
-                buy_online=True,
-            )
-        ]
+        # Keep a no-local-vendor plan in the comparison workflow. It must not
+        # be treated as an already-selected online order: the team still needs
+        # to review marketplace prices and choose a source after approval.
+        request = create_request(
+            db,
+            prop,
+            online_vendor(db),
+            findings,
+            requested_by,
+            group_id=group_id,
+            check_open=False,
+            buy_online=False,
+        )
+        request.pricing = "best_price"
+        return [request]
 
     prs = [
         create_request(
@@ -610,6 +624,7 @@ def _draft_requests(
         prop,
         categories,
         quoting_only=True,
+        include_all_cities=(settings.pricing_mode == "best_price"),
     )
 
     if not vendors:
@@ -991,24 +1006,29 @@ def _approve_plan(
             if line_key(line) not in matches
         ]
 
-        for line in not_online:
-            online_member.lines.remove(line)
-
-            if not vendor_members and line.finding:
-                line.finding.status = FindingStatus.open
+        # If no local vendor is available, keep unmatched items in the
+        # approved request. They can still be sourced manually and recorded
+        # through the normal "Mark bought" action. Removing them here used
+        # to reopen the findings and send the property back to "Needs buying".
+        if vendor_members:
+            for line in not_online:
+                online_member.lines.remove(line)
 
         if not_online and not vendor_members:
             event(
                 online_member,
                 "not_online",
                 "system",
-                "Not found online at or below the catalog price, "
-                f"and no vendor serves {online_member.property.city or 'this city'}: "
-                + ", ".join(line.name for line in not_online),
+                "No same-or-lower-price online match was found for: "
+                + ", ".join(line.name for line in not_online)
+                + ". These items remain in the approved request and can be "
+                  "sourced manually at the team's discretion.",
             )
 
         for line in online_member.lines:
-            op = matches[line_key(line)]
+            op = matches.get(line_key(line))
+            if op is None:
+                continue
 
             line.unit_price_quoted = op.price
             line.buy_url = op.url
@@ -1274,7 +1294,12 @@ def _approve_best_price(
             f"{deadline.astimezone(IST):%d %b, %I:%M %p}",
         )
 
-        dispatch_request(member)
+        # The hidden online-store placeholder is only a container for the
+        # approval/comparison lifecycle. Never place an order at this stage.
+        if member.channel == Channel.online_store:
+            member.status = PRStatus.approved
+        else:
+            dispatch_request(member)
 
     return pr
 

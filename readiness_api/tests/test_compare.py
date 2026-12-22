@@ -32,11 +32,12 @@ def fake_ai(monkeypatch):
     monkeypatch.setattr(cm, "get_llm", lambda: FakeClaude())
 
 
-def setup(client, vendors=("Goa Home Supplies", "Panjim Traders")):
+def setup(client, vendors=("Goa Home Supplies", "Panjim Traders"), include_other_city=True):
     pid = client.post("/properties", json=VILLA).json()["id"]
     for i, name in enumerate(vendors):
         client.post("/vendors", json={"name": name, "email": f"v{i}@example.com", "cities": ["Toronto"]})
-    client.post("/vendors", json={"name": "Mumbai Mart", "email": "c@example.com", "cities": ["Vancouver"]})  # other city
+    if include_other_city:
+        client.post("/vendors", json={"name": "Mumbai Mart", "email": "c@example.com", "cities": ["Vancouver"]})  # other city
     cl = checklist(client, pid)
     client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True,
                "items": full_inspection(cl, kettle=(0, 0), iron=(0, 0))})
@@ -126,14 +127,114 @@ def test_partial_accept_and_decline_reopens(client, sent, first_accept):
     assert findings(client, pid) == {"Electric kettle (1.7 L)": "ordered", "Iron": "open"}
 
 
-def test_no_vendor_buys_online_only_what_is_cheaper(client, sent, monkeypatch):
-    fake_ai(monkeypatch)
-    pid = setup(client, vendors=())
+def test_best_price_comparison_includes_matching_vendors_from_all_cities(client, sent):
+    """Best-price comparison lists category-matching vendors beyond the property city."""
+    pid = setup(client)
     prs = client.get("/purchase-requests", params={"property_id": pid}).json()
-    assert len(prs) == 1 and prs[0]["buy_online"]
-    out = client.post(f"/purchase-requests/{prs[0]['id']}/approve", json={}).json()
-    assert out["status"] == "approved" and [l["name"] for l in out["lines"]] == ["Electric kettle (1.7 L)"]
-    assert findings(client, pid) == {"Electric kettle (1.7 L)": "requested", "Iron": "open"}
+    names = {p["vendor_name"] for p in prs}
+    assert names == {"Goa Home Supplies", "Panjim Traders", "Mumbai Mart"}
+    assert len({p["group_id"] for p in prs}) == 1
+
+    client.post(f"/purchase-requests/{prs[0]['id']}/approve", json={})
+    plan = client.get(f"/purchase-requests/{prs[0]['id']}/plan").json()
+    assert {v["vendor"] for v in plan["vendor_columns"]} == names
+    assert all(
+        any(o["request_id"] == v["request_id"] for item in plan["offers"] for o in item["offers"])
+        for v in plan["vendor_columns"]
+    )
+
+
+def test_best_price_lists_active_vendors_across_cities_even_when_category_labels_differ(client, sent):
+    """Best-price mode must expose all active suppliers for manual item selection."""
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    response = client.post(
+        "/vendors",
+        json={
+            "name": "All-city General Vendor",
+            "email": "general@example.com",
+            "cities": ["Delhi"],
+            "categories": ["General supplies"],
+            "active": True,
+        },
+    )
+    assert response.status_code == 201, response.text
+
+    cl = checklist(client, pid)
+    inspected = client.post(
+        f"/properties/{pid}/inspections",
+        json={
+            "inspector_name": "A",
+            "submit": True,
+            "items": full_inspection(cl, kettle=(0, 0), iron=(0, 0)),
+        },
+    )
+    assert inspected.status_code in (200, 201), inspected.text
+
+    prs = client.get("/purchase-requests", params={"property_id": pid}).json()
+    assert len(prs) == 1
+    assert prs[0]["vendor_name"] == "All-city General Vendor"
+
+
+def test_no_vendor_plan_requires_approval_then_source_selection(client, sent, monkeypatch):
+    fake_ai(monkeypatch)
+    pid = setup(client, vendors=(), include_other_city=False)
+    prs = client.get("/purchase-requests", params={"property_id": pid}).json()
+    assert len(prs) == 1
+    draft = prs[0]
+    assert not draft["buy_online"]
+    assert draft["pricing"] == "best_price"
+    assert draft["status"] == "pending_approval"
+
+    # Approval checks prices, but does not create a Buy online order.
+    approved = client.post(f"/purchase-requests/{draft['id']}/approve", json={}).json()
+    assert approved["status"] == "approved" and not approved["buy_online"]
+
+    plan = client.get(f"/purchase-requests/{draft['id']}/plan").json()
+    assert plan["mode"] == "best_price" and plan["deciding"]
+    assert plan["vendor_columns"] == []
+    kettle = next(o for o in plan["offers"] if o["name"] == "Electric kettle (1.7 L)")
+    assert any(x["store"] == "Amazon" and x["price"] == 28 for x in kettle["online_all"])
+
+    # The online purchase card appears only after a marketplace is selected.
+    iron = next(o for o in plan["offers"] if o["name"] == "Iron")
+    decided = client.post(
+        f"/purchase-requests/{draft['id']}/decide",
+        json={"choices": {kettle["key"]: "online:Amazon", iron["key"]: "none"}},
+    )
+    assert decided.status_code == 200, decided.text
+    after = client.get("/purchase-requests", params={"property_id": pid}).json()
+    online = next(p for p in after if p["buy_online"])
+    assert online["status"] == "approved"
+    assert [line["name"] for line in online["lines"]] == ["Electric kettle (1.7 L)"]
+    assert findings(client, pid)["Electric kettle (1.7 L)"] == "requested"
+
+
+def test_no_vendor_without_online_matches_does_not_create_buy_online_order(client, sent, monkeypatch):
+    """No marketplace match must leave the approved plan available for a manual decision."""
+    import app.services.compare as cm
+
+    class NoMatches(AnthropicClient):
+        def __init__(self):
+            pass
+
+        def search_json(self, system, user, domains, max_uses=10):
+            return {"items": []}
+
+    monkeypatch.setattr(cm, "get_llm", lambda: NoMatches())
+    pid = setup(client, vendors=(), include_other_city=False)
+    before = client.get("/purchase-requests", params={"property_id": pid}).json()
+    assert len(before) == 1 and not before[0]["buy_online"]
+
+    out = client.post(f"/purchase-requests/{before[0]['id']}/approve", json={}).json()
+    assert out["status"] == "approved" and not out["buy_online"]
+    plan = client.get(f"/purchase-requests/{before[0]['id']}/plan").json()
+    assert plan["deciding"] and plan["vendor_columns"] == []
+    assert all(not offer["online_all"] for offer in plan["offers"])
+    assert set(findings(client, pid).values()) == {"requested"}
+
+    again = client.post(f"/properties/{pid}/purchase-requests/auto").json()
+    assert again["created"] == []
+    assert len(client.get("/purchase-requests", params={"property_id": pid}).json()) == 1
 
 
 def test_team_declines_acceptance_items_go_back_to_other_vendor(client, sent, first_accept):
@@ -237,6 +338,8 @@ def test_best_price_default_choice_and_nothing_cheap(client, sent):
     client.post(f"/vendor/r/{token(goa)}/accept", json={"line_ids": list(ids.values()),
                 "prices": {str(ids["Iron"]): 60}})          # iron above catalog
     client.post(f"/vendor/r/{token(pan)}/accept", json={"line_ids": []})  # can't supply
+    mumbai = prs["Mumbai Mart"]
+    client.post(f"/vendor/r/{token(mumbai)}/accept", json={"line_ids": []})  # other-city vendor can't supply
     plan = client.get(f"/purchase-requests/{goa['id']}/plan").json()
     assert plan["ready"]                                                  # everyone replied
     iron = next(o for o in plan["offers"] if o["name"] == "Iron")

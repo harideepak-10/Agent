@@ -23,11 +23,28 @@ def fake_aftership(monkeypatch, state):
                                                            headers={"as-api-key": "k"}))
 
 
+
+def choose_kettle_online(client, pid, pr):
+    plan = client.get(f"/purchase-requests/{pr['id']}/plan").json()
+    kettle = next(o for o in plan["offers"] if o["name"] == "Electric kettle (1.7 L)")
+    iron = next(o for o in plan["offers"] if o["name"] == "Iron")
+    result = client.post(
+        f"/purchase-requests/{pr['id']}/decide",
+        json={"choices": {kettle["key"]: "online:Amazon", iron["key"]: "none"}},
+    )
+    assert result.status_code == 200, result.text
+    return next(
+        p for p in client.get("/purchase-requests", params={"property_id": pid}).json()
+        if p["buy_online"]
+    )
+
+
 def test_refresh_tracks_online_order_to_delivered(client, sent, monkeypatch):
     fake_ai(monkeypatch)
     pid = setup(client, vendors=())                      # no vendor: kettle bought online
     pr = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
     pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={}).json()
+    pr = choose_kettle_online(client, pid, pr)
     pr = client.post(f"/purchase-requests/{pr['id']}/bought", json={"order_id": "OD123", "tracking_number": "FMPC123"}).json()
     assert pr["status"] == "confirmed"
 
@@ -53,7 +70,8 @@ def test_refresh_all_background(client, sent, monkeypatch):
     fake_ai(monkeypatch)
     pid = setup(client, vendors=())
     pr = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
-    client.post(f"/purchase-requests/{pr['id']}/approve", json={})
+    pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={}).json()
+    pr = choose_kettle_online(client, pid, pr)
     client.post(f"/purchase-requests/{pr['id']}/bought", json={"tracking_number": "FMPC9"})
     fake_aftership(monkeypatch, {"tag": "OutForDelivery", "created": 0})
     from app.db import SessionLocal
@@ -67,7 +85,8 @@ def test_tracking_agent_off_pauses_background_and_webhook(client, sent, monkeypa
     fake_ai(monkeypatch)
     pid = setup(client, vendors=())
     pr = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
-    client.post(f"/purchase-requests/{pr['id']}/approve", json={})
+    pr = client.post(f"/purchase-requests/{pr['id']}/approve", json={}).json()
+    pr = choose_kettle_online(client, pid, pr)
     client.post(f"/purchase-requests/{pr['id']}/bought", json={"tracking_number": "FMPC-OFF"})
 
     from app.db import SessionLocal
