@@ -179,18 +179,18 @@ def test_no_vendor_request_stays_active_and_prevents_double_ordering(client, sen
     cl = checklist(client, pid)
     client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True,
                "items": full_inspection(cl, kettle=(0, 0))})
-    # No vendor: keep the online-only request active even when no online match is found.
+    # No vendor: the draft is a comparison plan, not a preselected online order.
     draft = client.get("/purchase-requests", params={"property_id": pid}).json()
-    assert len(draft) == 1 and draft[0]["buy_online"]
+    assert len(draft) == 1 and not draft[0]["buy_online"]
     out = client.post(f"/purchase-requests/{draft[0]['id']}/approve", json={}).json()
-    assert out["status"] == "approved"
-    assert [line["name"] for line in out["lines"]] == ["Electric kettle (1.7 L)"]
+    assert out["status"] == "approved" and not out["buy_online"]
+    plan = client.get(f"/purchase-requests/{draft[0]['id']}/plan").json()
+    assert plan["deciding"] and plan["vendor_columns"] == []
     assert client.get(f"/properties/{pid}/readiness").json()["stage"] == "purchasing"
     assert client.get(f"/properties/{pid}/findings").json()[0]["status"] == "requested"
     client.post("/vendors", json={"name": "Shop", "email": "s@example.com", "categories": ["Kitchen"]})
     out = client.post(f"/properties/{pid}/purchase-requests/auto").json()
     assert out["created"] == [] and out["unassigned_findings"] == []
-    # a second inspection before delivery must not order the kettle again
     res = client.post(f"/properties/{pid}/inspections", json={"inspector_name": "B", "submit": True,
                       "items": full_inspection(cl, kettle=(0, 0))}).json()
     insp = client.get(f"/inspections/{res['id']}").json()

@@ -126,20 +126,42 @@ def test_partial_accept_and_decline_reopens(client, sent, first_accept):
     assert findings(client, pid) == {"Electric kettle (1.7 L)": "ordered", "Iron": "open"}
 
 
-def test_no_vendor_keeps_unmatched_items_in_manual_online_request(client, sent, monkeypatch):
+def test_no_vendor_plan_requires_approval_then_source_selection(client, sent, monkeypatch):
     fake_ai(monkeypatch)
     pid = setup(client, vendors=())
     prs = client.get("/purchase-requests", params={"property_id": pid}).json()
-    assert len(prs) == 1 and prs[0]["buy_online"]
-    out = client.post(f"/purchase-requests/{prs[0]['id']}/approve", json={}).json()
-    assert out["status"] == "approved"
-    assert {l["name"] for l in out["lines"]} == {"Electric kettle (1.7 L)", "Iron"}
-    assert set(findings(client, pid).values()) == {"requested"}
+    assert len(prs) == 1
+    draft = prs[0]
+    assert not draft["buy_online"]
+    assert draft["pricing"] == "best_price"
+    assert draft["status"] == "pending_approval"
+
+    # Approval checks prices, but does not create a Buy online order.
+    approved = client.post(f"/purchase-requests/{draft['id']}/approve", json={}).json()
+    assert approved["status"] == "approved" and not approved["buy_online"]
+
+    plan = client.get(f"/purchase-requests/{draft['id']}/plan").json()
+    assert plan["mode"] == "best_price" and plan["deciding"]
+    assert plan["vendor_columns"] == []
+    kettle = next(o for o in plan["offers"] if o["name"] == "Electric kettle (1.7 L)")
+    assert any(x["store"] == "Amazon" and x["price"] == 28 for x in kettle["online_all"])
+
+    # The online purchase card appears only after a marketplace is selected.
+    iron = next(o for o in plan["offers"] if o["name"] == "Iron")
+    decided = client.post(
+        f"/purchase-requests/{draft['id']}/decide",
+        json={"choices": {kettle["key"]: "online:Amazon", iron["key"]: "none"}},
+    )
+    assert decided.status_code == 200, decided.text
+    after = client.get("/purchase-requests", params={"property_id": pid}).json()
+    online = next(p for p in after if p["buy_online"])
+    assert online["status"] == "approved"
+    assert [line["name"] for line in online["lines"]] == ["Electric kettle (1.7 L)"]
+    assert findings(client, pid)["Electric kettle (1.7 L)"] == "requested"
 
 
-
-def test_no_vendor_unmatched_online_items_stay_in_approved_request(client, sent, monkeypatch):
-    """A failed online match must not cancel the only request or reopen its findings."""
+def test_no_vendor_without_online_matches_does_not_create_buy_online_order(client, sent, monkeypatch):
+    """No marketplace match must leave the approved plan available for a manual decision."""
     import app.services.compare as cm
 
     class NoMatches(AnthropicClient):
@@ -152,20 +174,19 @@ def test_no_vendor_unmatched_online_items_stay_in_approved_request(client, sent,
     monkeypatch.setattr(cm, "get_llm", lambda: NoMatches())
     pid = setup(client, vendors=())
     before = client.get("/purchase-requests", params={"property_id": pid}).json()
-    assert len(before) == 1 and before[0]["buy_online"]
+    assert len(before) == 1 and not before[0]["buy_online"]
 
     out = client.post(f"/purchase-requests/{before[0]['id']}/approve", json={}).json()
-
-    assert out["status"] == "approved"
-    assert {line["name"] for line in out["lines"]} == {
-        "Electric kettle (1.7 L)", "Iron"
-    }
+    assert out["status"] == "approved" and not out["buy_online"]
+    plan = client.get(f"/purchase-requests/{before[0]['id']}/plan").json()
+    assert plan["deciding"] and plan["vendor_columns"] == []
+    assert all(not offer["online_all"] for offer in plan["offers"])
     assert set(findings(client, pid).values()) == {"requested"}
 
-    # Re-running the buying plan must not duplicate requests for covered items.
     again = client.post(f"/properties/{pid}/purchase-requests/auto").json()
     assert again["created"] == []
     assert len(client.get("/purchase-requests", params={"property_id": pid}).json()) == 1
+
 
 def test_team_declines_acceptance_items_go_back_to_other_vendor(client, sent, first_accept):
     pid = setup(client)

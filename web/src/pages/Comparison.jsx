@@ -39,13 +39,21 @@ export default function Comparison({ prs, onChange }) {
   const cur = plan.currency;
 
   const pending = members.filter((p) => p.status === "pending_approval");
-  const vendorPrs = members.filter((p) => !p.buy_online);
+  const vendorPrs = members.filter(
+    (p) => !p.buy_online && p.channel !== "online_store"
+  );
   const onlinePr = members.find((p) => p.buy_online && !CLOSED.includes(p.status));
   const vendorNames = vendorPrs.map((p) => p.vendor_name);
-  const bestPrice = vendorPrs.some((p) => p.pricing === "best_price");
+  // A no-local-vendor plan uses a hidden online-store placeholder to retain
+  // the approval and comparison lifecycle, not as a real vendor option.
+  const bestPrice = members.some(
+    (p) => !p.buy_online && p.pricing === "best_price"
+  );
 
   // New best-price flow goes directly to Decide, including pending draft requests.
-  if (bestPrice && plan.deciding) {
+  const noLocalVendorPlan = bestPrice && vendorPrs.length === 0;
+
+  if (bestPrice && plan.deciding && (!noLocalVendorPlan || pending.length === 0)) {
     return (
       <Decide
         plan={plan}
@@ -218,7 +226,7 @@ export default function Comparison({ prs, onChange }) {
         {plan.sites?.length > 0 && ` Shops checked: ${plan.sites.join(", ")}.`}
       </p>
 
-      {staff && pending.length > 0 && !bestPrice && (
+      {staff && pending.length > 0 && (!bestPrice || noLocalVendorPlan) && (
         <div className="pr-actions" style={{ marginTop: 12 }}>
           <button
             className="btn primary sm"

@@ -333,7 +333,7 @@ def create_request(
     check_open: bool = True,
     buy_online: bool = False,
 ) -> PurchaseRequest:
-    if not vendor.active and not buy_online:
+    if not vendor.active and not buy_online and vendor.notes != ONLINE_MARK:
         raise ProcurementError(f"Vendor {vendor.name} is inactive")
 
     bad = [
@@ -479,18 +479,21 @@ def create_group(
     group_id = uuid.uuid4().hex
 
     if not vendors:
-        return [
-            create_request(
-                db,
-                prop,
-                online_vendor(db),
-                findings,
-                requested_by,
-                group_id=group_id,
-                check_open=False,
-                buy_online=True,
-            )
-        ]
+        # Keep a no-local-vendor plan in the comparison workflow. It must not
+        # be treated as an already-selected online order: the team still needs
+        # to review marketplace prices and choose a source after approval.
+        request = create_request(
+            db,
+            prop,
+            online_vendor(db),
+            findings,
+            requested_by,
+            group_id=group_id,
+            check_open=False,
+            buy_online=False,
+        )
+        request.pricing = "best_price"
+        return [request]
 
     prs = [
         create_request(
@@ -1279,7 +1282,12 @@ def _approve_best_price(
             f"{deadline.astimezone(IST):%d %b, %I:%M %p}",
         )
 
-        dispatch_request(member)
+        # The hidden online-store placeholder is only a container for the
+        # approval/comparison lifecycle. Never place an order at this stage.
+        if member.channel == Channel.online_store:
+            member.status = PRStatus.approved
+        else:
+            dispatch_request(member)
 
     return pr
 
