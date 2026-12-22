@@ -309,16 +309,23 @@ def vendors_for(
         if not include_all_cities and cities and city not in cities:
             continue
 
-        vendor_categories = [
-            category.lower()
-            for category in (vendor.categories or ["*"])
-        ]
+        # In best-price mode the user explicitly compares every active
+        # registered supplier, including suppliers from other cities and
+        # suppliers whose category labels do not exactly match the catalog's
+        # category wording. The team makes the final per-item selection.
+        # Keep category filtering for first_accept, where requests are sent
+        # only to local suppliers that serve the item's category.
+        if not include_all_cities:
+            vendor_categories = [
+                category.lower().strip()
+                for category in (vendor.categories or ["*"])
+            ]
 
-        if "*" not in vendor_categories and not any(
-            category.lower() in vendor_categories
-            for category in categories
-        ):
-            continue
+            if "*" not in vendor_categories and not any(
+                category.lower().strip() in vendor_categories
+                for category in categories
+            ):
+                continue
 
         out.append(vendor)
 

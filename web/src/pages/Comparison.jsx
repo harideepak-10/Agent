@@ -570,23 +570,22 @@ function Decide({ plan, first, onDone, reload }) {
                       >
                         {!offer
                           ? "—"
-                          : offer.state === "price"
-                            ? (
+                          : offer.state === "cant"
+                            ? <span className="muted">Can't supply</span>
+                            : (
                               <>
-                                {money(offer.price, cur)}
-                                {offer.price > o.estimate && (
+                                {money(offer.price ?? o.estimate, cur)}
+                                <div className="muted">
+                                  {offer.state === "price"
+                                    ? "Vendor quote"
+                                    : offer.state === "waiting"
+                                      ? "Catalog price · awaiting quote"
+                                      : "Catalog price"}
+                                </div>
+                                {offer.price != null && offer.price > o.estimate && (
                                   <div className="muted">Above catalog</div>
                                 )}
                               </>
-                            )
-                            : (
-                              <span className="muted">
-                                {offer.state === "cant"
-                                  ? "Can't supply"
-                                  : offer.state === "waiting"
-                                    ? "Waiting"
-                                    : "—"}
-                              </span>
                             )}
                       </td>
                     );

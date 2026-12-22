@@ -144,6 +144,37 @@ def test_best_price_comparison_includes_matching_vendors_from_all_cities(client,
     )
 
 
+def test_best_price_lists_active_vendors_across_cities_even_when_category_labels_differ(client, sent):
+    """Best-price mode must expose all active suppliers for manual item selection."""
+    pid = client.post("/properties", json=VILLA).json()["id"]
+    response = client.post(
+        "/vendors",
+        json={
+            "name": "All-city General Vendor",
+            "email": "general@example.com",
+            "cities": ["Delhi"],
+            "categories": ["General supplies"],
+            "active": True,
+        },
+    )
+    assert response.status_code == 201, response.text
+
+    cl = checklist(client, pid)
+    inspected = client.post(
+        f"/properties/{pid}/inspections",
+        json={
+            "inspector_name": "A",
+            "submit": True,
+            "items": full_inspection(cl, kettle=(0, 0), iron=(0, 0)),
+        },
+    )
+    assert inspected.status_code in (200, 201), inspected.text
+
+    prs = client.get("/purchase-requests", params={"property_id": pid}).json()
+    assert len(prs) == 1
+    assert prs[0]["vendor_name"] == "All-city General Vendor"
+
+
 def test_no_vendor_plan_requires_approval_then_source_selection(client, sent, monkeypatch):
     fake_ai(monkeypatch)
     pid = setup(client, vendors=(), include_other_city=False)
