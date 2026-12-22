@@ -20,19 +20,35 @@ export default function Purchases() {
   const status = params.get("status") || "all";
 
   const { data, error, reload } = useLoad(async () => {
-    if (status === "needs_action") {
+    // Exclude installed, cancelled and rejected requests from the All view.
+    // The unfiltered API endpoint returns those terminal statuses too.
+    const statusGroups = {
+      all: [
+        "pending_approval",
+        "quote_review",
+        "approved",
+        "sent",
+        "confirmed",
+        "dispatched",
+        "delivered",
+      ],
+      needs_action: ["pending_approval", "quote_review", "approved", "sent"],
+    };
+
+    if (statusGroups[status]) {
       const parts = await Promise.all(
-        ["pending_approval", "quote_review", "approved", "sent"].map((s) =>
+        statusGroups[status].map((s) =>
           get(`/purchase-requests?status=${s}`)
         )
       );
-
-      return parts.flat();
+      const unique = new Map();
+      for (const pr of parts.flat()) unique.set(pr.id, pr);
+      return [...unique.values()].sort(
+        (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+      );
     }
 
-    return get(
-      `/purchase-requests${status === "all" ? "" : `?status=${status}`}`
-    );
+    return get(`/purchase-requests?status=${status}`);
   }, [status]);
 
   const groups = data ? groupRequests(data) : [];
