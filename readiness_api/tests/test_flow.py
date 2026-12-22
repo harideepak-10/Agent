@@ -174,20 +174,22 @@ def test_ai_adds_findings_from_notes(client, monkeypatch):
     assert ai and ai[0]["shortfall_qty"] == 2
 
 
-def test_unassigned_when_no_vendor_and_no_double_ordering(client, sent):
+def test_no_vendor_request_stays_active_and_prevents_double_ordering(client, sent):
     pid = client.post("/properties", json=VILLA).json()["id"]
     cl = checklist(client, pid)
     client.post(f"/properties/{pid}/inspections", json={"inspector_name": "A", "submit": True,
                "items": full_inspection(cl, kettle=(0, 0))})
-    # no vendor: an online-only draft; with nothing cheaper online the kettle goes back on the list
+    # No vendor: keep the online-only request active even when no online match is found.
     draft = client.get("/purchase-requests", params={"property_id": pid}).json()
     assert len(draft) == 1 and draft[0]["buy_online"]
     out = client.post(f"/purchase-requests/{draft[0]['id']}/approve", json={}).json()
-    assert out["status"] == "cancelled"
-    assert client.get(f"/properties/{pid}/readiness").json()["stage"] == "gaps_found"
+    assert out["status"] == "approved"
+    assert [line["name"] for line in out["lines"]] == ["Electric kettle (1.7 L)"]
+    assert client.get(f"/properties/{pid}/readiness").json()["stage"] == "purchasing"
+    assert client.get(f"/properties/{pid}/findings").json()[0]["status"] == "requested"
     client.post("/vendors", json={"name": "Shop", "email": "s@example.com", "categories": ["Kitchen"]})
     out = client.post(f"/properties/{pid}/purchase-requests/auto").json()
-    assert len(out["created"]) == 1 and out["unassigned_findings"] == []
+    assert out["created"] == [] and out["unassigned_findings"] == []
     # a second inspection before delivery must not order the kettle again
     res = client.post(f"/properties/{pid}/inspections", json={"inspector_name": "B", "submit": True,
                       "items": full_inspection(cl, kettle=(0, 0))}).json()

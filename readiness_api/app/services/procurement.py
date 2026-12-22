@@ -991,24 +991,29 @@ def _approve_plan(
             if line_key(line) not in matches
         ]
 
-        for line in not_online:
-            online_member.lines.remove(line)
-
-            if not vendor_members and line.finding:
-                line.finding.status = FindingStatus.open
+        # If no local vendor is available, keep unmatched items in the
+        # approved request. They can still be sourced manually and recorded
+        # through the normal "Mark bought" action. Removing them here used
+        # to reopen the findings and send the property back to "Needs buying".
+        if vendor_members:
+            for line in not_online:
+                online_member.lines.remove(line)
 
         if not_online and not vendor_members:
             event(
                 online_member,
                 "not_online",
                 "system",
-                "Not found online at or below the catalog price, "
-                f"and no vendor serves {online_member.property.city or 'this city'}: "
-                + ", ".join(line.name for line in not_online),
+                "No same-or-lower-price online match was found for: "
+                + ", ".join(line.name for line in not_online)
+                + ". These items remain in the approved request and can be "
+                  "sourced manually at the team's discretion.",
             )
 
         for line in online_member.lines:
-            op = matches[line_key(line)]
+            op = matches.get(line_key(line))
+            if op is None:
+                continue
 
             line.unit_price_quoted = op.price
             line.buy_url = op.url

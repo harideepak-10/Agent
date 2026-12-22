@@ -126,15 +126,46 @@ def test_partial_accept_and_decline_reopens(client, sent, first_accept):
     assert findings(client, pid) == {"Electric kettle (1.7 L)": "ordered", "Iron": "open"}
 
 
-def test_no_vendor_buys_online_only_what_is_cheaper(client, sent, monkeypatch):
+def test_no_vendor_keeps_unmatched_items_in_manual_online_request(client, sent, monkeypatch):
     fake_ai(monkeypatch)
     pid = setup(client, vendors=())
     prs = client.get("/purchase-requests", params={"property_id": pid}).json()
     assert len(prs) == 1 and prs[0]["buy_online"]
     out = client.post(f"/purchase-requests/{prs[0]['id']}/approve", json={}).json()
-    assert out["status"] == "approved" and [l["name"] for l in out["lines"]] == ["Electric kettle (1.7 L)"]
-    assert findings(client, pid) == {"Electric kettle (1.7 L)": "requested", "Iron": "open"}
+    assert out["status"] == "approved"
+    assert {l["name"] for l in out["lines"]} == {"Electric kettle (1.7 L)", "Iron"}
+    assert set(findings(client, pid).values()) == {"requested"}
 
+
+
+def test_no_vendor_unmatched_online_items_stay_in_approved_request(client, sent, monkeypatch):
+    """A failed online match must not cancel the only request or reopen its findings."""
+    import app.services.compare as cm
+
+    class NoMatches(AnthropicClient):
+        def __init__(self):
+            pass
+
+        def search_json(self, system, user, domains, max_uses=10):
+            return {"items": []}
+
+    monkeypatch.setattr(cm, "get_llm", lambda: NoMatches())
+    pid = setup(client, vendors=())
+    before = client.get("/purchase-requests", params={"property_id": pid}).json()
+    assert len(before) == 1 and before[0]["buy_online"]
+
+    out = client.post(f"/purchase-requests/{before[0]['id']}/approve", json={}).json()
+
+    assert out["status"] == "approved"
+    assert {line["name"] for line in out["lines"]} == {
+        "Electric kettle (1.7 L)", "Iron"
+    }
+    assert set(findings(client, pid).values()) == {"requested"}
+
+    # Re-running the buying plan must not duplicate requests for covered items.
+    again = client.post(f"/properties/{pid}/purchase-requests/auto").json()
+    assert again["created"] == []
+    assert len(client.get("/purchase-requests", params={"property_id": pid}).json()) == 1
 
 def test_team_declines_acceptance_items_go_back_to_other_vendor(client, sent, first_accept):
     pid = setup(client)

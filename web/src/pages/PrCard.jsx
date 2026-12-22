@@ -95,7 +95,9 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
 
   const bought = () => open((close) => (
     <Modal title="Mark as bought?" ok="Mark bought" onClose={close}
-      text="Buy each item from its link first. The order number and the amount paid are optional."
+      text={pr.lines.some((line) => !line.buy_url)
+        ? "Use the available product links where provided. Source any item without a link manually, then record the purchase. The order number and amount paid are optional."
+        : "Buy each item from its link first. The order number and the amount paid are optional."}
       onSubmit={async (fd) => {
         const amount = fd.get("amount_paid");
         if (amount !== "" && Number(amount) <= 0) {
