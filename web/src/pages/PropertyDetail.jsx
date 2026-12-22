@@ -52,17 +52,6 @@ export default function PropertyDetail() {
   const orderGroups = groupRequests(prs);
   const isCurrent = (g) => (g.kind === "group" ? g.prs : [g.pr]).some((x) => !DONE.includes(x.status));
   const currentOrders = orderGroups.filter(isCurrent);
-
-  // Avoid offering another buying plan for findings already covered by
-  // an active purchase request, even if their status is still "open".
-  const activeFindingIds = new Set(
-    prs
-      .filter((pr) => !DONE.includes(pr.status))
-      .flatMap((pr) => (pr.lines || []).map((line) => line.finding_id))
-      .filter((findingId) => findingId != null)
-  );
-  const unrequestedOpenF = openF.filter((finding) => !activeFindingIds.has(finding.id));
-  const canCreateBuyingPlan = staff && unrequestedOpenF.length > 0;
   const pastOrders = orderGroups.filter((g) => !isCurrent(g));
   const pastInspections = inspections.slice(1);
   const historyCount = pastOrders.length + pastInspections.length;
@@ -175,11 +164,8 @@ export default function PropertyDetail() {
 
   const next = {
     awaiting_inspection: <Link className="btn primary block" to={`/properties/${id}/inspect`}><Icon name="clipboard" size={16} />Start inspection</Link>,
-    gaps_found: currentOrders.length > 0 && !canCreateBuyingPlan
-      ? <button className="btn primary block" onClick={() => goTab("purchases")}>Open purchases</button>
-      : canCreateBuyingPlan
-        ? <button className="btn primary block" onClick={autoRequests}><Icon name="sparkle" size={16} />Create buying plan</button>
-        : <button className="btn ghost block" onClick={() => goTab("findings")}>See what's needed</button>,
+    gaps_found: staff && openF.length > 0 ? <button className="btn primary block" onClick={autoRequests}><Icon name="sparkle" size={16} />Create buying plan</button>
+      : <button className="btn ghost block" onClick={() => goTab("findings")}>See what's needed</button>,
     purchasing: <button className="btn primary block" onClick={() => goTab("purchases")}>Open purchases</button>,
     in_transit: <button className="btn ghost block" onClick={() => goTab("purchases")}><Icon name="truck" size={16} />Track deliveries</button>,
     awaiting_install: <button className="btn primary block" onClick={() => goTab("purchases")}>Mark items installed</button>,
@@ -217,7 +203,7 @@ export default function PropertyDetail() {
               <p className="muted">{day(last.inspected_at)} · {last.inspector_name}
                 {p.next_inspection_due && <> · Next inspection {new Date(p.next_inspection_due) <= new Date() ? <b className="due">due now</b> : `by ${day(p.next_inspection_due)}`}</>}</p></div>}
             <div className="panel">
-              <div className="panel-head"><h2>Still needed</h2>{canCreateBuyingPlan && <button className="btn primary sm" onClick={autoRequests}>Create buying plan</button>}</div>
+              <div className="panel-head"><h2>Still needed</h2>{staff && openF.length > 0 && <button className="btn primary sm" onClick={autoRequests}>Create buying plan</button>}</div>
               {outstanding.length ? findingsTable(outstanding, false)
                 : <div className="calm"><Icon name="check" size={26} /><p>{inspections.length ? "Nothing outstanding." : <>No inspection yet. <Link to={`/properties/${id}/inspect`}>Start one</Link>.</>}</p></div>}
             </div>
@@ -227,7 +213,7 @@ export default function PropertyDetail() {
             <div className="panel">
               <div className="panel-head"><h2>Needs buying</h2>
                 {staff && <div className="pr-actions"><button className="btn ghost sm" onClick={addFinding}>Add item by hand</button>
-                  {unrequestedOpenF.length > 0 && <button className="btn primary sm" onClick={autoRequests}>Create buying plan</button>}</div>}</div>
+                  {openF.length > 0 && <button className="btn primary sm" onClick={autoRequests}>Create buying plan</button>}</div>}</div>
               {findings.length ? findingsTable(findings, staff) : <p className="muted">Nothing yet. Items appear after an inspection is submitted.</p>}
             </div>
           )}
