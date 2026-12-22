@@ -25,8 +25,10 @@ export default function Vendors() {
       <div className="grid">
         <Field name="name" label="Shop / supplier name" value={v.name} required />
         <Field name="contact_name" label="Contact person" value={v.contact_name} />
-        <Field name="channel" label="Send requests by" value={v.channel || "email"} options={CHANNELS} />
-        <Field name="email" label="Email" type="email" value={v.email} />
+        <Field name="channel" label="Send requests by" value={v.channel || "email"} options={CHANNELS}
+          hint="Email requests are sent when the purchase plan is approved. SMTP must be configured on the API server." />
+        <Field name="email" label="Email" type="email" value={v.email}
+          hint="Required when the channel includes Email." />
         <Field name="whatsapp" label="WhatsApp number" value={v.whatsapp} placeholder="+14165550123" />
         <Field name="priority" label="Priority (1 = first choice)" type="number" min={1} value={v.priority ?? 100} />
         <Field name="cities" label="Cities served (comma separated, leave empty for everywhere)" value={(v.cities || []).join(", ")} wide placeholder="Toronto, Mumbai" />
@@ -39,7 +41,7 @@ export default function Vendors() {
   return (
     <>
       <div className="page-head">
-        <div><p className="eyebrow">Setup</p><h1>Vendors</h1><p className="muted">Shops and suppliers that purchase requests go to. Every active vendor serving a property's city is asked to quote, and you pick the best price. Priority decides who's asked first when only one vendor is used.</p></div>
+        <div><p className="eyebrow">Setup</p><h1>Vendors</h1><p className="muted">Shops and suppliers that purchase requests go to. Email requests are sent after the purchase plan is approved, provided SMTP is configured. Every active vendor serving a property's city can be asked to quote, and you pick the best price.</p></div>
         <div className="actions"><button className="btn primary" onClick={() => form()}><Icon name="plus" size={16} />Add vendor</button></div>
       </div>
       {!data ? <Loading error={error} retry={reload} /> : data.length ? (

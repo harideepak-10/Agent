@@ -8,24 +8,21 @@ import PrCard from "./PrCard";
 import { useAuth } from "../auth";
 
 const FILTERS = [
-  ["needs_action", "Needs approval"],
-  ["approved", "Ready to buy"],
-  ["sent", "Waiting for vendor"],
+  ["all", "All"],
+  ["needs_action", "Need Approvals"],
   ["confirmed", "Confirmed"],
   ["dispatched", "Dispatched"],
   ["delivered", "Delivered"],
-  ["installed", "Installed"],
-  ["all", "All"],
 ];
 
 export default function Purchases() {
   const [params, setParams] = useSearchParams();
-  const status = params.get("status") || "needs_action";
+  const status = params.get("status") || "all";
 
   const { data, error, reload } = useLoad(async () => {
     if (status === "needs_action") {
       const parts = await Promise.all(
-        ["pending_approval", "quote_review"].map((s) =>
+        ["pending_approval", "quote_review", "approved", "sent"].map((s) =>
           get(`/purchase-requests?status=${s}`)
         )
       );
@@ -104,10 +101,8 @@ export default function Purchases() {
       ) : (
         <div className="panel empty">
           {status === "needs_action"
-            ? "No buying plans are waiting for approval."
-            : status === "approved"
-              ? "No approved purchases are waiting to be bought."
-              : "No purchase requests here."}
+            ? "No approvals or vendor responses are waiting for action."
+            : "No purchase requests here."}
         </div>
       )}
     </>

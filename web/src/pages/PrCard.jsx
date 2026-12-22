@@ -314,10 +314,10 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
               <B kind="primary" onClick={() => run(async () => {
                 const o = await post(`/purchase-requests/${pr.id}/resend`, {});
                 done(o.status === "sent"
-                  ? "Sent to vendor"
-                  : "Still couldn't send. Check the email/WhatsApp settings.");
+                  ? "Vendor request sent successfully."
+                  : "The request still could not be sent. Check the vendor contact and email/WhatsApp settings.");
               })}>
-                Send again
+                Send request to vendor
               </B>
               {openLines.length > 0 && <B onClick={accept}>Record vendor's reply</B>}
               <B kind="danger" onClick={() => rejectOrCancel("cancel")}>Cancel</B>
