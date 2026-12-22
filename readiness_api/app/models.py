@@ -501,6 +501,7 @@ class ListingDraft(Base):
     content_status: Mapped[str] = mapped_column(String(20), default="draft")
     generation_method: Mapped[str] = mapped_column(String(30), default="template")
     ai_used: Mapped[bool] = mapped_column(Boolean, default=False)
+    auto_publish_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     nightly_rate: Mapped[Optional[float]] = mapped_column(Float)
     currency: Mapped[Optional[str]] = mapped_column(String(3))
     timezone: Mapped[Optional[str]] = mapped_column(String(80))

@@ -82,7 +82,8 @@ def _out(draft: ListingDraft) -> dict:
         "amenities": draft.amenities, "check_in_features": draft.check_in_features,
         "missing_information": draft.missing_information,
         "content_status": draft.content_status, "generation_method": draft.generation_method,
-        "ai_used": draft.ai_used, "nightly_rate": draft.nightly_rate, "currency": draft.currency,
+        "ai_used": draft.ai_used, "auto_publish_enabled": draft.auto_publish_enabled,
+        "nightly_rate": draft.nightly_rate, "currency": draft.currency,
         "timezone": draft.timezone, "min_nights": draft.min_nights, "max_nights": draft.max_nights,
         "status": draft.status,
         "approved_by": draft.approved_by, "approved_at": draft.approved_at,
@@ -297,8 +298,8 @@ def delete_photo(draft_id: int, photo_id: int, db: Session = Depends(get_db)):
 def create_in_guesty(draft_id: int, db: Session = Depends(get_db)):
     draft = _get_draft(db, draft_id)
     prop = draft.property
-    if draft.status not in ("approved", "guesty_created"):
-        raise HTTPException(409, "Approve the listing before sending it to Guesty.")
+    if draft.status not in ("approved", "guesty_created") and not draft.auto_publish_enabled:
+        raise HTTPException(409, "Approve the listing or enable automatic publishing before sending it to Guesty.")
     if draft.guesty_listing_id:
         raise HTTPException(409, f"This draft is already in Guesty ({draft.guesty_listing_id}).")
     if not draft.nightly_rate or draft.nightly_rate <= 0:
@@ -397,6 +398,46 @@ def go_live(draft_id: int, db: Session = Depends(get_db)):
     _complete_onboarding_step(db, draft.property, "go_live", "system", "Listing switched live in Guesty")
     db.commit()
     return _out(_get_draft(db, draft.id))
+
+
+@router.patch("/listing-drafts/{draft_id}/auto-publish", dependencies=[Depends(staff)])
+def set_auto_publish(draft_id: int, body: dict, db: Session = Depends(get_db)):
+    """Persist the per-listing auto-publish preference. Enabling it immediately attempts publishing."""
+    enabled = body.get("enabled")
+    if not isinstance(enabled, bool):
+        raise HTTPException(422, "enabled must be true or false.")
+    draft = _get_draft(db, draft_id)
+    if draft.status == "published" and not enabled:
+        draft.auto_publish_enabled = False
+        db.commit()
+        return _out(_get_draft(db, draft_id))
+    draft.auto_publish_enabled = enabled
+    db.commit()
+    if enabled and draft.status != "published":
+        # No approval step in automatic mode: create in Guesty and immediately make it live.
+        create_in_guesty(draft_id, db)
+        go_live(draft_id, db)
+    return _out(_get_draft(db, draft_id))
+
+
+@router.post("/listing-drafts/{draft_id}/publish-now", dependencies=[Depends(staff)])
+def publish_now(draft_id: int, db: Session = Depends(get_db)):
+    """Manual publish path; independent of the automatic-publishing preference."""
+    draft = _get_draft(db, draft_id)
+    if draft.status == "published":
+        return _out(draft)
+    if not draft.guesty_listing_id:
+        # Permit the manual action to bypass the review-only status, but retain all Guesty validation.
+        previous = draft.auto_publish_enabled
+        draft.auto_publish_enabled = True
+        db.flush()
+        try:
+            create_in_guesty(draft_id, db)
+        finally:
+            draft.auto_publish_enabled = previous
+            db.commit()
+    go_live(draft_id, db)
+    return _out(_get_draft(db, draft_id))
 
 
 @router.post("/listing-drafts/{draft_id}/notify-angel-host", dependencies=[Depends(staff)])

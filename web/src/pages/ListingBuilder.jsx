@@ -61,6 +61,11 @@ export default function ListingBuilder({ propertyId }) {
     run(() => post(`/listing-drafts/${selected.id}/photos/link`, { url, source_type: "external" }), "Photo link added");
   };
   const doApprove = () => run(() => post(`/listing-drafts/${selected.id}/approve`), "Listing approved");
+  const setAutoPublish = (enabled) => run(() => patch(`/listing-drafts/${selected.id}/auto-publish`, { enabled }), enabled ? "Automatic publishing enabled" : "Automatic publishing disabled");
+  const publishNow = () => {
+    if (!window.confirm("Publish this listing live through Guesty now?")) return;
+    run(() => post(`/listing-drafts/${selected.id}/publish-now`), "Listing published live in Guesty");
+  };
   const createGuesty = () => {
     if (!window.confirm("Create this listing in Guesty as UNLISTED? It will not be visible to guests until you use Go live.")) return;
     run(() => post(`/listing-drafts/${selected.id}/publish`), "Listing created in Guesty (unlisted)");
@@ -94,6 +99,12 @@ export default function ListingBuilder({ propertyId }) {
               {/** Editing is locked after the draft has been sent to Guesty to avoid local/remote divergence. */}
               <div className="listing-status-row"><span className={`chip ${selected.status === "published" ? "done" : selected.status === "approved" ? "ok" : ""}`}>{statusLabel[selected.status] || selected.status}</span>
                 <span className="muted">{selected.ai_used ? "AI-generated" : "Template-generated"}</span></div>
+              <div className="listing-booking-settings auto-publish-control">
+                <div className="panel-head"><div><p className="eyebrow">Publishing mode</p><h3>Automatic publishing</h3><p className="muted">When ON, the system attempts to create and publish this listing live in Guesty. Required property details, rate, timezone and photos must be complete.</p></div>
+                  <label className="field"><span>{selected.auto_publish_enabled ? "ON" : "OFF"}</span><input aria-label="Automatic publishing" type="checkbox" checked={!!selected.auto_publish_enabled} disabled={!staff || busy || selected.status === "published"} onChange={(e) => setAutoPublish(e.target.checked)} /></label>
+                </div>
+                <p className="muted">Manual publishing is always available below, even when this switch is OFF.</p>
+              </div>
               <div className="grid">
                 <label className="field">Listing title<input value={form.title} maxLength={200} onChange={(e) => setForm({ ...form, title: e.target.value })} disabled={!staff || ["guesty_created", "published"].includes(selected.status)} /></label>
                 <label className="field">Internal nickname<input value={form.nickname} maxLength={20} onChange={(e) => setForm({ ...form, nickname: e.target.value })} disabled={!staff || ["guesty_created", "published"].includes(selected.status)} /></label>
@@ -124,7 +135,8 @@ export default function ListingBuilder({ propertyId }) {
                   {selected.status === "draft" && <button className="btn primary" disabled={busy} onClick={doApprove}>Approve draft</button>}
                   {selected.status === "approved" && <button className="btn primary" disabled={busy} onClick={createGuesty}>Create in Guesty (unlisted)</button>}
                 </>}
-                {selected.status === "guesty_created" && <button className="btn primary" disabled={busy} onClick={goLive}>Go live</button>}
+                {selected.status !== "published" && <button className="btn primary" disabled={busy} onClick={publishNow}>Publish Now</button>}
+                {selected.status === "guesty_created" && <button className="btn ghost" disabled={busy} onClick={goLive}>Go live</button>}
                 {selected.guesty_listing_id && <button className="btn ghost" disabled={busy || !!selected.angel_host_notified_at} onClick={notify}>{selected.angel_host_notified_at ? "Angel Host notified" : "Notify Angel Host"}</button>}
               </div>}
               {selected.guesty_listing_id && <p className="muted listing-guest-id">Guesty listing ID: <strong>{selected.guesty_listing_id}</strong></p>}
