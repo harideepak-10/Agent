@@ -282,8 +282,9 @@ def vendors_for(
     prop: Property,
     categories: set[str],
     quoting_only: bool = False,
+    include_all_cities: bool = False,
 ) -> list[Vendor]:
-    """Active vendors serving the property's city and categories."""
+    """Return active category-matching vendors, optionally across all cities."""
     city = (prop.city or "").strip().lower()
     out = []
 
@@ -302,7 +303,10 @@ def vendors_for(
             for city_name in (vendor.cities or [])
         ]
 
-        if cities and city not in cities:
+        # Best-price buying plans are comparison workflows: show every
+        # category-matching vendor, including vendors registered in other
+        # cities. First-accept workflows retain the property's city filter.
+        if not include_all_cities and cities and city not in cities:
             continue
 
         vendor_categories = [
@@ -613,6 +617,7 @@ def _draft_requests(
         prop,
         categories,
         quoting_only=True,
+        include_all_cities=(settings.pricing_mode == "best_price"),
     )
 
     if not vendors:

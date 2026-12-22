@@ -168,7 +168,7 @@ export default function Comparison({ prs, onChange }) {
             Buying plan · {plan.rows.length} item{plan.rows.length === 1 ? "" : "s"}
           </h3>
           <div className="pr-meta">
-            {vendorNames.length ? `Vendors: ${vendorNames.join(", ")}` : "No vendor in this city"}
+            {vendorNames.length ? `Vendors: ${vendorNames.join(", ")}` : "No matching vendor found"}
             {plan.online_saving > 0 && ` · ${money(plan.online_saving, cur)} saved online`}
             {plan.waiting_for.length > 0 && ` · waiting for ${plan.waiting_for.join(", ")}`}
           </div>
@@ -657,7 +657,7 @@ function Decide({ plan, first, onDone, reload }) {
       <p className="muted">
         {cols.length
           ? "Choose a vendor or a specific online marketplace for each item. Vendor selections use the vendor's accepted price (or catalog price when no quote is provided). Online selections use the selected marketplace's displayed price."
-          : "No local vendors are registered for this property's city and item categories. The AI checks the supported online marketplaces; any available prices appear above for selection."}
+          : "No active vendors are registered for these item categories. The AI checks the supported online marketplaces; any available prices appear above for selection."}
       </p>
 
       {staff && (
