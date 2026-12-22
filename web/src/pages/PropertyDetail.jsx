@@ -1,3 +1,4 @@
+
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { del, get, patch, post } from "../api";
 import { STAFF, useAuth } from "../auth";
@@ -8,9 +9,7 @@ import {
 import Comparison, { groupRequests } from "./Comparison";
 import { useState } from "react";
 import ProductInput from "../ProductInput";
-import Onboarding from "./Onboarding";
 import OrderDocument from "./OrderDocument";
-import ListingBuilder from "./ListingBuilder";
 import PrCard from "./PrCard";
 import PropertyFields, { propertyBody, savePropertyPhoto } from "./PropertyFields";
 
@@ -35,12 +34,20 @@ export default function PropertyDetail() {
 
   const { r, findings, inspections, prs } = data;
   const p = r.property;
-  // With no tab picked, open the one that fits where the property is: orders in progress live under Purchases.
-  const tab = tabParam || (["purchasing", "in_transit", "awaiting_install"].includes(r.stage) ? "purchases" : "overview");
+
+  // Hide the old Onboarding and Listing Builder tabs in the demo UI.
+  const defaultTab = ["purchasing", "in_transit", "awaiting_install"].includes(r.stage)
+    ? "purchases"
+    : "overview";
+
+  const tab = ["onboarding", "listing"].includes(tabParam)
+    ? defaultTab
+    : (tabParam || defaultTab);
+
   const cur = r.currency;
   const openF = findings.filter((f) => f.status === "open");
-  // Orders still moving (waiting, confirmed, on the way, delivered) vs finished ones for History.
-  // A vendor comparison counts as current while any of its requests is still open.
+
+  // Orders still moving vs finished ones for History.
   const DONE = ["installed", "cancelled", "rejected"];
   const orderGroups = groupRequests(prs);
   const isCurrent = (g) => (g.kind === "group" ? g.prs : [g.pr]).some((x) => !DONE.includes(x.status));
@@ -48,8 +55,15 @@ export default function PropertyDetail() {
   const pastOrders = orderGroups.filter((g) => !isCurrent(g));
   const pastInspections = inspections.slice(1);
   const historyCount = pastOrders.length + pastInspections.length;
-  const tabs = [["overview", "Overview"], ["findings", "Needs buying", openF.length], ["purchases", "Purchases", currentOrders.length],
-    ["inspections", "Inspection"], ["history", "History", historyCount], ...(staff ? [["onboarding", "Onboarding"], ["listing", "Listing Builder"], ["record", "Order record"], ["details", "Details"]] : [])];
+
+  const tabs = [
+    ["overview", "Overview"],
+    ["findings", "Needs buying", openF.length],
+    ["purchases", "Purchases", currentOrders.length],
+    ["inspections", "Inspection"],
+    ["history", "History", historyCount],
+    ...(staff ? [["record", "Order record"], ["details", "Details"]] : [])
+  ];
 
   const autoRequests = async () => {
     try {
@@ -77,6 +91,7 @@ export default function PropertyDetail() {
         </tr>))}</tbody>
     </table></div>
   );
+
   const setFinding = async (fid, status) => {
     try { await patch(`/findings/${fid}`, { status }); toast(status === "dismissed" ? "Dismissed" : "Reopened"); reload(); }
     catch (e) { toast(e.message, "error"); }
@@ -139,12 +154,14 @@ export default function PropertyDetail() {
     {i.photos.length > 0 && <div className="photos">{i.photos.map((ph) => (
       <a key={ph.id} href={ph.url} target="_blank" rel="noopener noreferrer"><img src={ph.url} alt={ph.caption || "Inspection photo"} loading="lazy" /></a>))}</div>}
   </>);
+
   const inspectionStatus = (i) => `${i.status === "analyzed" ? "Analysed" : i.status === "draft" ? "Draft, not submitted" : "Submitted"}${i.analysis_error ? " · AI unavailable, checklist rules used" : ""}`;
 
   const last = inspections[0];
   const outstanding = findings.filter((f) => ["open", "requested"].includes(f.status));
   const photos = inspections.flatMap((i) => i.photos).slice(0, 6);
   const goTab = (k) => setParams({ tab: k });
+
   const next = {
     awaiting_inspection: <Link className="btn primary block" to={`/properties/${id}/inspect`}><Icon name="clipboard" size={16} />Start inspection</Link>,
     gaps_found: staff && openF.length > 0 ? <button className="btn primary block" onClick={autoRequests}><Icon name="sparkle" size={16} />Create buying plan</button>
@@ -247,8 +264,6 @@ export default function PropertyDetail() {
             </section>}
           </> : <div className="panel empty">Nothing here yet. Finished orders and earlier inspections will show here.</div>)}
 
-          {tab === "onboarding" && staff && <Onboarding propertyId={id} staff={staff} />}
-          {tab === "listing" && staff && <ListingBuilder propertyId={id} />}
           {tab === "record" && staff && <OrderDocument propertyId={id} code={p.code} staff={staff} />}
 
           {tab === "details" && staff && (
