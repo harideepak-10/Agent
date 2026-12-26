@@ -253,6 +253,8 @@ export default function Comparison({ prs, onChange }) {
         </div>
       )}
 
+      {!pending.length && <AmazonShopping requestId={first.id} rows={plan.rows} />}
+
       {vendorPrs
         .filter((p) =>
           ["quote_review", "confirmed", "dispatched", "delivered", "installed"].includes(p.status)
@@ -659,6 +661,10 @@ function Decide({ plan, first, onDone, reload }) {
           : "No active vendors are registered for these item categories. The AI checks the supported online marketplaces; any available prices appear above for selection."}
       </p>
 
+      {!plan.vendor_columns.some((v) => v.status === "pending_approval") && (
+        <AmazonShopping requestId={first.id} rows={plan.offers} />
+      )}
+
       {staff && (
         <div className="pr-actions" style={{ marginTop: 12 }}>
           <button className="btn primary sm" onClick={confirm}>
@@ -690,5 +696,66 @@ export function groupRequests(prs) {
     list[0].group_size > 1 || list[0].buy_online
       ? { kind: "group", prs: list }
       : { kind: "single", pr: list[0] }
+  );
+}
+
+
+function AmazonShopping({ requestId, rows }) {
+  const [results, setResults] = useState({});
+  const [selected, setSelected] = useState({});
+  const [busy, setBusy] = useState("");
+  const [cartUrl, setCartUrl] = useState("");
+  const [error, setError] = useState("");
+
+  const search = async (row) => {
+    setBusy(row.name); setError("");
+    try {
+      const data = await post(`/purchase-requests/${requestId}/amazon/search`, { item_name: row.name });
+      setResults((old) => ({ ...old, [row.name]: data.products || [] }));
+    } catch (e) { setError(e.message || "Amazon search failed"); }
+    finally { setBusy(""); }
+  };
+
+  const toggle = (row, product, checked) => {
+    const key = row.name;
+    setSelected((old) => {
+      const next = { ...old };
+      if (checked) next[key] = { item_name: row.name, asin: product.asin, product_url: product.url, quantity: Math.max(1, Math.round(row.qty || 1)) };
+      else delete next[key];
+      return next;
+    });
+  };
+
+  const makeCart = async () => {
+    setBusy("cart"); setError("");
+    try {
+      const data = await post(`/purchase-requests/${requestId}/amazon/cart-link`, { items: Object.values(selected) });
+      setCartUrl(data.cart_url);
+    } catch (e) { setError(e.message || "Couldn't create Amazon cart link"); }
+    finally { setBusy(""); }
+  };
+
+  return (
+    <section className="panel" style={{ marginTop: 16 }}>
+      <div className="pr-head"><div><h3>Amazon.in product search</h3><p className="muted">Tavily finds live Amazon listings; Claude Haiku matches them to the approved items. Review every product on Amazon before buying.</p></div></div>
+      {rows.map((row) => (
+        <div key={row.name} style={{ borderTop: "1px solid var(--line, #ddd)", padding: "12px 0" }}>
+          <div className="pr-actions" style={{ justifyContent: "space-between" }}>
+            <strong>{row.name} × {qty(row.qty)}</strong>
+            <button className="btn ghost sm" disabled={!!busy} onClick={() => search(row)}>{busy === row.name ? "Searching…" : "Search Amazon"}</button>
+          </div>
+          {(results[row.name] || []).map((product) => (
+            <label key={product.asin} style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: "8px 0" }}>
+              <input type="checkbox" checked={selected[row.name]?.asin === product.asin} onChange={(e) => toggle(row, product, e.target.checked)} />
+              <span><strong>{product.title}</strong><br /><small className="muted">ASIN: {product.asin}{product.price != null ? ` · ₹${product.price}` : " · Price not verified"}</small><br /><a href={product.url} target="_blank" rel="noreferrer">View on Amazon.in</a>{product.match_reason ? <small className="muted"> · {product.match_reason}</small> : null}</span>
+            </label>
+          ))}
+          {results[row.name]?.length === 0 && <p className="muted">No verified Amazon.in product links found for this item.</p>}
+        </div>
+      ))}
+      {error && <p className="error" role="alert">{error}</p>}
+      <div className="pr-actions"><button className="btn primary sm" disabled={!Object.keys(selected).length || !!busy} onClick={makeCart}>{busy === "cart" ? "Preparing…" : `Create Amazon cart link (${Object.keys(selected).length})`}</button></div>
+      {cartUrl && <p className="muted">The cart link is ready. Open it to let Amazon attempt the add; the link does not confirm that products were added. <a href={cartUrl} target="_blank" rel="noreferrer">Open cart link again</a> and verify the cart manually.</p>}
+    </section>
   );
 }

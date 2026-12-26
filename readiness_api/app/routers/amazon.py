@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+from urllib.parse import urlparse
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+from ..deps import get_pr, anyone, staff
+from ..models import PRStatus, PurchaseRequest, User
+from ..services.procurement import group_members
+from ..services.amazon_discovery import discover, build_cart_url
+
+router = APIRouter(tags=["Amazon purchasing"], dependencies=[Depends(anyone)])
+
+class SearchIn(BaseModel):
+    item_name: str = Field(min_length=2, max_length=200)
+    search_for: str | None = Field(default=None, max_length=200)
+
+class CartItem(BaseModel):
+    item_name: str = Field(min_length=2, max_length=200)
+    asin: str = Field(min_length=10, max_length=10, pattern=r"^[A-Za-z0-9]{10}$")
+    product_url: str
+    quantity: int = Field(default=1, ge=1, le=50)
+
+class CartIn(BaseModel):
+    items: list[CartItem] = Field(min_length=1, max_length=30)
+
+
+def _approved_group(db: Session, pr: PurchaseRequest):
+    members = group_members(db, pr)
+    if any(m.status in (PRStatus.pending_approval, PRStatus.rejected, PRStatus.cancelled) for m in members):
+        raise HTTPException(409, "The complete buying plan must be approved before Amazon product discovery or cart handoff.")
+    return members
+
+@router.post("/purchase-requests/{request_id}/amazon/search", dependencies=[Depends(staff)])
+def search_amazon(body: SearchIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+    _approved_group(db, pr)
+    try:
+        return discover(body.item_name, body.search_for)
+    except Exception as exc:
+        raise HTTPException(502, f"Amazon product search failed: {exc}") from exc
+
+@router.post("/purchase-requests/{request_id}/amazon/cart-link", dependencies=[Depends(staff)])
+def amazon_cart_link(body: CartIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+    members = _approved_group(db, pr)
+    allowed_names = {line.name.strip().casefold() for member in members for line in member.lines}
+    selected = []
+    for item in body.items:
+        if item.item_name.strip().casefold() not in allowed_names:
+            raise HTTPException(422, f"{item.item_name} is not part of this approved buying plan.")
+        parsed = urlparse(item.product_url)
+        if parsed.scheme != "https" or parsed.hostname not in ("amazon.in", "www.amazon.in"):
+            raise HTTPException(422, "Only verified Amazon.in product URLs are allowed.")
+        if f"/dp/{item.asin.upper()}" not in parsed.path and f"/gp/product/{item.asin.upper()}" not in parsed.path:
+            raise HTTPException(422, "The product URL does not match the supplied ASIN.")
+        selected.append({"asin": item.asin.upper(), "quantity": item.quantity})
+    try:
+        url = build_cart_url(selected)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"status": "LINK_READY", "marketplace": "amazon.in", "cart_url": url,
+            "selected_items": [{"item_name": i.item_name, "asin": i.asin.upper(), "quantity": i.quantity} for i in body.items],
+            "message": "Amazon will attempt to add these products. Review the cart manually; this does not confirm that items were added or purchased."}

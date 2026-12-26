@@ -1,4 +1,4 @@
-import { get, patch, post } from "../api";
+import { del, get, patch, post } from "../api";
 import Icon from "../icons";
 import { Check, Field, formToObject, initials, Loading, Modal, useLoad, useModal, useToast } from "../ui";
 import { hours, VsCatalog } from "./Reports";
@@ -13,6 +13,17 @@ export default function Vendors() {
     const [list, scores] = await Promise.all([get("/vendors?include_inactive=true"), get("/reports/vendors").catch(() => [])]);
     return list.map((v) => ({ ...v, score: scores.find((s) => s.vendor_id === v.id) }));
   }, []);
+
+  const deactivate = async (v) => {
+    if (!window.confirm(`Deactivate ${v.name}? It will be hidden from new buying plans, but its purchase history will be kept.`)) return;
+    try { await del(`/vendors/${v.id}`); toast("Vendor deactivated; history retained"); reload(); }
+    catch (err) { toast(err.message || "Couldn't deactivate vendor"); }
+  };
+
+  const reactivate = async (v) => {
+    try { await patch(`/vendors/${v.id}`, { active: true }); toast("Vendor reactivated"); reload(); }
+    catch (err) { toast(err.message || "Couldn't reactivate vendor"); }
+  };
 
   const form = (v = {}) => open((close) => (
     <Modal title={v.id ? `Edit ${v.name}` : "Add a vendor"} ok={v.id ? "Save" : "Add vendor"} wide onClose={close}
@@ -41,7 +52,7 @@ export default function Vendors() {
   return (
     <>
       <div className="page-head">
-        <div><p className="eyebrow">Setup</p><h1>Vendors</h1><p className="muted">Shops and suppliers that purchase requests go to. Email requests are sent after the purchase plan is approved, provided SMTP is configured. Every active vendor serving a property's city can be asked to quote, and you pick the best price.</p></div>
+        <div><p className="eyebrow">Setup</p><h1>Vendors</h1><p className="muted">Shops and suppliers that purchase requests go to. Email requests are sent after the purchase plan is approved, provided SMTP is configured. Best-price plans can compare active suppliers across all cities; first-accept plans remain city-restricted. Deactivated vendors stay in purchase history.</p></div>
         <div className="actions"><button className="btn primary" onClick={() => form()}><Icon name="plus" size={16} />Add vendor</button></div>
       </div>
       {!data ? <Loading error={error} retry={reload} /> : data.length ? (
@@ -60,7 +71,11 @@ export default function Vendors() {
             </div>
             <Scorecard s={v.score} />
             <div className="vfoot"><span className="prio">Priority<b>{v.priority}</b></span>
-              <button className="btn ghost sm" onClick={() => form(v)}><Icon name="edit" size={14} />Edit</button></div>
+              <button className="btn ghost sm" onClick={() => form(v)}><Icon name="edit" size={14} />Edit</button>
+              {v.active
+                ? <button className="btn danger sm" onClick={() => deactivate(v)}>Deactivate</button>
+                : <button className="btn ghost sm" onClick={() => reactivate(v)}>Reactivate</button>}
+            </div>
           </article>))}
         </div>
       ) : (

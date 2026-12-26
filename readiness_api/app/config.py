@@ -49,6 +49,9 @@ class Settings:
     anthropic_model: str = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
     groq_model: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    # Amazon discovery: Tavily retrieves live candidates; Claude Haiku structures/ranks them.
+    tavily_api_key: str = os.getenv("TAVILY_API_KEY", "")
+    amazon_haiku_model: str = os.getenv("AMAZON_HAIKU_MODEL", "claude-haiku-4-5")
 
     # --- purchasing ---
     # If a vendor's quote is more than this % above the approved estimate, it needs re-approval.
