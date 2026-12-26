@@ -146,3 +146,37 @@ def test_amazon_domain_temporarily_forces_india_for_any_property():
     india_property = SimpleNamespace(property=SimpleNamespace(country="India"))
     assert _amazon_domain(canada_property) == "amazon.in"
     assert _amazon_domain(india_property) == "amazon.in"
+
+
+def test_selected_cart_route_uses_browserless_and_returns_verification(monkeypatch):
+    from types import SimpleNamespace
+    import asyncio
+    from app.routers import amazon as amazon_router
+    from app.routers.amazon import CartIn, CartItem
+    from app.models import PRStatus
+
+    pr = SimpleNamespace(
+        buy_online=True,
+        status=PRStatus.approved,
+        lines=[SimpleNamespace(name="Cotton Bath Towel", buy_store="Amazon", buy_url=None)],
+    )
+    body = CartIn(items=[CartItem(
+        item_name="Cotton Bath Towel",
+        asin="B0G1C5746J",
+        product_url="https://www.amazon.in/dp/B0G1C5746J",
+        quantity=2,
+    )])
+    async def fake_add(items, domain):
+        assert domain == "amazon.in"
+        assert items == [{
+            "item_name": "Cotton Bath Towel",
+            "asin": "B0G1C5746J",
+            "product_url": "https://www.amazon.in/dp/B0G1C5746J",
+            "quantity": 2,
+        }]
+        return {"status": "CART_VERIFIED", "verified_count": 1, "cart_url": "https://www.amazon.in/gp/cart/view.html"}
+
+    monkeypatch.setattr(amazon_router, "add_approved_items_to_cart", fake_add)
+    result = asyncio.run(amazon_router.amazon_cart_link(body, pr, None))
+    assert result["status"] == "CART_VERIFIED"
+    assert result["verified_count"] == 1

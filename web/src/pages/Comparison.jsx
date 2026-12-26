@@ -761,6 +761,7 @@ function AmazonShopping({ requestId, rows }) {
   const [selected, setSelected] = useState({});
   const [busy, setBusy] = useState("");
   const [cartUrl, setCartUrl] = useState("");
+  const [cartResult, setCartResult] = useState(null);
   const [error, setError] = useState("");
 
   const search = async (row) => {
@@ -786,6 +787,7 @@ function AmazonShopping({ requestId, rows }) {
     });
     setError("");
     setCartUrl("");
+    setCartResult(null);
   };
 
   const openCart = async (action) => {
@@ -794,12 +796,19 @@ function AmazonShopping({ requestId, rows }) {
     // Pre-open synchronously from the click so popup blockers do not block the
     // eventual Amazon URL after the API request completes.
     const popup = window.open("about:blank", "_blank");
-    setBusy(action); setError("");
+    setBusy(action); setError(""); setCartResult(null); setCartUrl("");
     try {
       const data = await post(`/purchase-requests/${requestId}/amazon/cart-link`, { items });
-      setCartUrl(data.cart_url);
-      if (popup) popup.location.href = data.cart_url;
-      else window.location.assign(data.cart_url);
+      setCartResult(data);
+      if (data.cart_url && Number(data.verified_count || 0) > 0) {
+        setCartUrl(data.cart_url);
+        if (popup) popup.location.href = data.cart_url;
+        else window.location.assign(data.cart_url);
+      } else {
+        if (popup) popup.close();
+        setCartUrl("");
+        setError(data.message || "Amazon did not verify the selected products in your cart.");
+      }
     } catch (e) {
       if (popup) popup.close();
       setError(e.message || "Couldn't create Amazon cart link");
@@ -809,7 +818,7 @@ function AmazonShopping({ requestId, rows }) {
   const selectedCount = Object.keys(selected).length;
   return (
     <section className="panel" style={{ marginTop: 16 }}>
-      <div className="pr-head"><div><h3>Amazon product search</h3><p className="muted">Tavily finds live Amazon listings; Claude Haiku matches them to approved items. Select the matching product for each item, then add the selected list to one Amazon cart.</p></div></div>
+      <div className="pr-head"><div><h3>Amazon product search</h3><p className="muted">Tavily finds live Amazon listings; Claude Haiku matches them to approved items. Select the correct listing for each item. The authenticated Browserless session adds the selected products and verifies their ASINs and quantities in your Amazon cart.</p></div></div>
       {rows.map((row) => (
         <div key={row.name} style={{ borderTop: "1px solid var(--line, #ddd)", padding: "12px 0" }}>
           <div className="pr-actions" style={{ justifyContent: "space-between" }}>
@@ -827,9 +836,21 @@ function AmazonShopping({ requestId, rows }) {
       ))}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="pr-actions">
-        <button className="btn primary sm" disabled={!selectedCount || !!busy} onClick={() => openCart("add")}>{busy === "add" ? "Preparing cart…" : `Prepare Amazon cart (${selectedCount})`}</button>
+        <button className="btn primary sm" disabled={!selectedCount || !!busy} onClick={() => openCart("add")}>{busy === "add" ? "Adding and verifying…" : `Add selected products to Amazon cart (${selectedCount})`}</button>
       </div>
-      {cartUrl && <p className="muted">Amazon cart opened. Check that every selected item and quantity is correct, review current prices and delivery details, then complete checkout on Amazon. This app does not place the order or process payment. <a href={cartUrl} target="_blank" rel="noreferrer">Open cart again</a>.</p>}
+      {cartResult && <div className="panel" style={{ marginTop: 12, padding: 12 }}>
+        <strong>{cartResult.status === "CART_VERIFIED" ? "Amazon cart verified" : "Amazon cart needs review"}</strong>
+        <p className="muted">{cartResult.message}</p>
+        {(cartResult.selected_items || []).map((item) => (
+          <p key={item.asin} className="muted" style={{ margin: "6px 0" }}>
+            {item.item_name || item.asin} · ASIN {item.asin} · Requested {item.quantity}
+            {item.cart_quantity != null ? ` · Cart ${item.cart_quantity}` : " · Cart quantity not confirmed"}
+            {` · ${item.status}`}
+          </p>
+        ))}
+        {cartUrl && <p><a href={cartUrl} target="_blank" rel="noreferrer">Open verified Amazon cart</a></p>}
+        <p className="muted">Review current prices and delivery details, then complete checkout manually. This app does not place orders or process payments.</p>
+      </div>}
     </section>
   );
 }

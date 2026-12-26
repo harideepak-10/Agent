@@ -28,3 +28,10 @@
 - Amazon matching depends on Tavily returning direct product URLs with ASINs and on the listing title/snippet containing evidence for essential attributes such as material and finish. If Amazon/Tavily does not expose that evidence, the system deliberately asks for manual review instead of guessing.
 - A search failure after the buying decision does not undo the decision. The purchase request remains visible so the admin can retry using manual product search.
 - Only Amazon add-to-cart is automated. Other marketplaces retain their product links; their carts are not automated by this change.
+
+
+## Browserless Amazon cart execution update (Dec 26, 2026)
+
+The admin-selected Amazon cart action now calls the Browserless cart automation service instead of returning an Amazon `gp/aws/cart/add.html` URL. The service opens each verified product page using the saved authenticated profile, selects the requested quantity where Amazon exposes a quantity selector, clicks Add to Cart, opens the cart, and checks the ASIN and quantity. The UI only opens the cart link when the backend reports at least one verified cart item; otherwise it displays the per-item outcome and an error/review message. Checkout and payment remain manual.
+
+The legacy `/amazon/cart-link` route name remains for frontend compatibility, but its behavior is now browser automation plus cart verification, not URL generation.

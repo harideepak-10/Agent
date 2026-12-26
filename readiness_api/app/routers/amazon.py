@@ -58,7 +58,13 @@ def search_amazon(body: SearchIn, pr: PurchaseRequest = Depends(get_pr), db: Ses
         raise HTTPException(502, f"Amazon product search failed: {exc}") from exc
 
 @router.post("/purchase-requests/{request_id}/amazon/cart-link", dependencies=[Depends(staff)])
-def amazon_cart_link(body: CartIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+async def amazon_cart_link(body: CartIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
+    """Add admin-selected, approved Amazon products through Browserless and verify the cart.
+
+    The historical route name is retained for frontend compatibility, but it no longer
+    generates an Amazon add-to-cart URL. Success is reported only after the saved
+    authenticated Browserless session sees the requested ASINs and quantities in cart.
+    """
     _approved_online_request(pr)
     amazon_domain = _amazon_domain(pr)
     allowed_names = {
@@ -76,14 +82,18 @@ def amazon_cart_link(body: CartIn, pr: PurchaseRequest = Depends(get_pr), db: Se
             raise HTTPException(422, f"Only verified {amazon_domain} product URLs are allowed.")
         if f"/dp/{item.asin.upper()}" not in parsed.path and f"/gp/product/{item.asin.upper()}" not in parsed.path:
             raise HTTPException(422, "The product URL does not match the supplied ASIN.")
-        selected.append({"asin": item.asin.upper(), "quantity": item.quantity})
+        selected.append({
+            "item_name": item.item_name,
+            "asin": item.asin.upper(),
+            "product_url": f"https://www.{amazon_domain}/dp/{item.asin.upper()}",
+            "quantity": item.quantity,
+        })
+
     try:
-        url = build_cart_url(selected, amazon_domain)
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    return {"status": "LINK_READY", "marketplace": amazon_domain, "cart_url": url,
-            "selected_items": [{"item_name": i.item_name, "asin": i.asin.upper(), "quantity": i.quantity} for i in body.items],
-            "message": "Amazon will attempt to add these products. Review the cart manually; this does not confirm that items were added or purchased."}
+        result = await add_approved_items_to_cart(selected, amazon_domain)
+    except AmazonBrowserError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return result
 
 
 @router.post("/purchase-requests/{request_id}/amazon/prepare-cart", dependencies=[Depends(staff)])
