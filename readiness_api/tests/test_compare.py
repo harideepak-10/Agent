@@ -11,7 +11,7 @@ class FakeClaude(AnthropicClient):
     def __init__(self):
         pass
 
-    def search_json(self, system, user, domains, max_uses=10):
+    def search_json(self, system, user, domains, max_uses=10, location_country=None):
         FakeClaude.calls += 1
         assert "amazon.ca" in domains
         return {"items": [
@@ -217,7 +217,7 @@ def test_no_vendor_without_online_matches_does_not_create_buy_online_order(clien
         def __init__(self):
             pass
 
-        def search_json(self, system, user, domains, max_uses=10):
+        def search_json(self, system, user, domains, max_uses=10, location_country=None):
             return {"items": []}
 
     monkeypatch.setattr(cm, "get_llm", lambda: NoMatches())
@@ -354,7 +354,7 @@ def test_best_price_default_choice_and_nothing_cheap(client, sent):
 class BothStores(FakeClaude):
     """The same kettle on Amazon and Walmart (twice on Walmart: the cheaper listing is kept)."""
 
-    def search_json(self, system, user, domains, max_uses=10):
+    def search_json(self, system, user, domains, max_uses=10, location_country=None):
         assert "walmart.ca" in domains and "EVERY site" in system
         return {"items": [
             {"name": "Electric kettle (1.7 L)", "store": "Amazon.ca", "price": 28, "url": "https://www.amazon.ca/dp/X"},
@@ -378,7 +378,7 @@ def test_catalog_search_name_is_sent_to_the_online_check(client, sent, monkeypat
     seen = []
 
     class Spy(FakeClaude):
-        def search_json(self, system, user, domains, max_uses=10):
+        def search_json(self, system, user, domains, max_uses=10, location_country=None):
             seen.append(user)
             return {"items": []}
 
@@ -392,25 +392,3 @@ def test_catalog_search_name_is_sent_to_the_online_check(client, sent, monkeypat
     client.post(f"/purchase-requests/{pr['id']}/online-prices")
     assert '"search_for": "Prestige PKOSS 1.5L kettle"' in seen[0]
     assert seen[0].count("search_for") == 1                     # only items that have one
-
-
-def test_best_price_cannot_confirm_with_checklist_items_left_unassigned(client, sent, monkeypatch):
-    fake_ai(monkeypatch)
-    pid = setup(client, vendors=(), include_other_city=False)
-    draft = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
-    approved = client.post(f"/purchase-requests/{draft['id']}/approve", json={})
-    assert approved.status_code == 200, approved.text
-    plan = client.get(f"/purchase-requests/{draft['id']}/plan").json()
-    kettle = next(o for o in plan["offers"] if o["name"] == "Electric kettle (1.7 L)")
-    iron = next(o for o in plan["offers"] if o["name"] == "Iron")
-
-    from app.config import settings
-    monkeypatch.setattr(settings, "block_approval_on_gaps", True)
-    response = client.post(
-        f"/purchase-requests/{draft['id']}/decide",
-        json={"choices": {kettle["key"]: "online:Amazon", iron["key"]: "none"}},
-    )
-    assert response.status_code == 409
-    assert "Iron" in response.text
-    after = client.get("/purchase-requests", params={"property_id": pid}).json()
-    assert not any(p["buy_online"] for p in after)

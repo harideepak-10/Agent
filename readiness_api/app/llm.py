@@ -100,28 +100,127 @@ class AnthropicClient:
     def complete_json(self, system: str, user: str, images: Optional[list[Image]] = None) -> dict:
         return _parse_json(self.complete_text(system + "\nRespond with JSON only.", user, images))
 
-    def search_json(self, system: str, user: str, domains: list[str], max_uses: int = 10) -> dict:
-        """Let Claude search the web (only `domains`) and answer with JSON."""
-        tool = {"type": settings.anthropic_web_search_tool, "name": "web_search", "max_uses": max_uses,
-                "user_location": {"type": "approximate", "country": settings.market_country}}
+    def search_json(
+        self,
+        system: str,
+        user: str,
+        domains: list[str],
+        max_uses: int = 10,
+        location_country: str | None = None,
+    ) -> dict:
+        """Search the allowed shops, then reliably convert the result to one JSON object.
+
+        Anthropic's web-search tool can return several assistant turns before it finishes.
+        It can also finish with explanatory prose instead of the requested JSON. Keep the
+        complete transcript and make one JSON-only repair request in that case; do not
+        silently treat a formatting failure as "no products found".
+        """
+        tool = {
+            "type": settings.anthropic_web_search_tool,
+            "name": "web_search",
+            "max_uses": max_uses,
+            "user_location": {
+                "type": "approximate",
+                "country": (location_country or settings.market_country).upper(),
+            },
+        }
         if domains:
             tool["allowed_domains"] = domains
+
         messages = [{"role": "user", "content": user}]
-        for _ in range(4):        # a long search can pause part-way; send it back to carry on
-            resp = self._client.messages.create(
-                model=self._model, max_tokens=6000, system=system + "\nFinish with the JSON only.",
-                messages=messages, tools=[tool],
+        response = None
+        max_search_rounds = min(12, max(6, (max_uses + 3) // 4))
+        for _ in range(max_search_rounds):
+            response = self._client.messages.create(
+                model=self._model,
+                max_tokens=6000,
+                system=(
+                    system
+                    + "\nYou must finish with exactly one valid JSON object. "
+                    "Do not use markdown fences or explanatory prose."
+                ),
+                messages=messages,
+                tools=[tool],
             )
-            if getattr(resp, "stop_reason", None) != "pause_turn":
+            messages.append({"role": "assistant", "content": response.content})
+            stop_reason = getattr(response, "stop_reason", None)
+            if stop_reason != "pause_turn":
                 break
-            messages = [messages[0], {"role": "assistant", "content": resp.content}]
-        texts = [b.text for b in resp.content if getattr(b, "type", "") == "text"]
-        for t in reversed(texts):                      # the JSON is usually the last text block
+        else:
+            raise ValueError(
+                "The online search did not finish after several search steps. "
+                "Please retry the price check."
+            )
+
+        stop_reason = getattr(response, "stop_reason", None)
+        if stop_reason == "max_tokens":
+            raise ValueError(
+                "The online search response was truncated. Reduce the number of items "
+                "or stores and retry."
+            )
+
+        text_blocks = [
+            block.text
+            for block in (getattr(response, "content", None) or [])
+            if getattr(block, "type", "") == "text" and getattr(block, "text", "").strip()
+        ]
+
+        def parse_price_payload(text: str) -> dict:
+            payload = _parse_json(text)
+            if not isinstance(payload.get("items"), list):
+                raise ValueError("AI JSON did not contain the required items list.")
+            return payload
+
+        for text_block in reversed(text_blocks):
             try:
-                return _parse_json(t)
+                return parse_price_payload(text_block)
             except (ValueError, json.JSONDecodeError):
                 continue
-        return _parse_json("".join(texts))
+        if text_blocks:
+            try:
+                return parse_price_payload("\n".join(text_blocks))
+            except (ValueError, json.JSONDecodeError):
+                pass
+
+        # Ask the model to format the search it has already completed. No new web
+        # search is triggered here, so this repair is bounded and does not consume
+        # additional search-tool uses.
+        repair_messages = [*messages, {
+            "role": "user",
+            "content": (
+                "Convert the online-shopping findings in the conversation into the "
+                "required JSON object now. Return exactly this shape: "
+                '{"items": [{"name": "exact input item name", "store": "store", '
+                '"title": "listing title", "price": 123.45, "url": "https://...", '
+                '"in_stock": true}]}. Use only findings actually returned by the search. '
+                "Keep each name exactly equal to an input item name. If no valid listing "
+                'was found, return {"items": []}. Do not return prose or markdown.'
+            ),
+        }]
+        repaired = self._client.messages.create(
+            model=self._model,
+            max_tokens=4000,
+            system=(
+                "You are a strict JSON formatter. Use only the information already "
+                "present in the conversation. Return one valid JSON object and nothing else."
+            ),
+            messages=repair_messages,
+        )
+        if getattr(repaired, "stop_reason", None) == "max_tokens":
+            raise ValueError("The online price result was truncated while formatting. Please retry.")
+
+        repaired_text = "\n".join(
+            block.text
+            for block in (getattr(repaired, "content", None) or [])
+            if getattr(block, "type", "") == "text"
+        )
+        try:
+            return parse_price_payload(repaired_text)
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                "The online search completed, but the AI could not format its findings "
+                "as the required JSON items list after a retry. Please retry the price check."
+            ) from exc
 
 
 class GroqClient:

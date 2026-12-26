@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import re
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -37,9 +40,10 @@ Check EVERY site you're given, one by one: run a separate search on each site fo
 {example}. Don't stop after the first site, even when its price looks good. On each site find
 the cheapest suitable new product (a reasonable everyday version, not luxury, not a bulk pack
 unless the quantity needs it).
-Return JSON with one entry per item PER SITE where you found it:
+Return exactly one valid JSON object and nothing else (no markdown, no explanation):
 {{"items": [{{"name": "<item name exactly as given>", "store": "<store name, e.g. Amazon|Walmart|IKEA|Flipkart|…>",
-"title": "<product title>", "price": <price for ONE unit in {currency}, number>, "url": "<product page URL>"}}]}}
+"title": "<product title>", "price": <price for ONE unit in {currency}, number>, "url": "<direct product page URL>", "in_stock": true}}]}}
+If no suitable product was found on any site, return {{"items": []}}. Never invent a price, URL, availability, or product. Use the exact input item name in every result.
 When an item has "search_for", search for exactly that product (that brand and model) and pick it,
 or the closest listing of the same brand and size; "name" stays the item name as given.
 Only include prices you actually saw, for products that ship to {country}. When the product you would
@@ -164,6 +168,94 @@ def _checked_at(db: Session, group_id: str):
     )
 
 
+def _allowed_shop_url(value: object, sites: list[str]) -> str | None:
+    """Return a normalized HTTP(S) product URL only when it belongs to a searched shop."""
+    raw = str(value or "").strip()
+    if not raw or len(raw) > 2000:
+        return None
+    try:
+        parsed = urlsplit(raw)
+        host = (parsed.hostname or "").lower().rstrip(".")
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https") or not host:
+        return None
+    if parsed.username or parsed.password:
+        return None
+    allowed = any(
+        host == domain.lower().strip().rstrip(".")
+        or host.endswith("." + domain.lower().strip().rstrip("."))
+        for domain in sites
+        if domain and "/" not in domain
+    )
+    return raw if allowed else None
+
+
+def _positive_price(value: object) -> float | None:
+    """Accept numeric prices or simple currency-formatted strings; reject junk/NaN/inf."""
+    try:
+        if isinstance(value, bool) or value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip().replace(",", "")
+            cleaned = re.sub(r"[^0-9.\-]", "", cleaned)
+            if not cleaned or cleaned.count(".") > 1:
+                return None
+            value = cleaned
+        price = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return price if math.isfinite(price) and price > 0 else None
+
+
+def _validated_online_items(
+    result: object, items: list[dict], sites: list[str]
+) -> tuple[list[dict], dict[str, list[str]]]:
+    """Validate the model's response before replacing previously saved prices."""
+    if not isinstance(result, dict) or "items" not in result:
+        raise ProcurementError("The online price search returned an unexpected response. Please retry.")
+    raw_items = result.get("items")
+    if not isinstance(raw_items, list):
+        raise ProcurementError("The online price search returned an invalid items list. Please retry.")
+
+    names = {str(item["name"]).strip().casefold(): str(item["name"]) for item in items}
+    accepted: list[dict] = []
+    out_of_stock: dict[str, list[str]] = {}
+    for candidate in raw_items:
+        if not isinstance(candidate, dict):
+            continue
+        name = names.get(str(candidate.get("name", "")).strip().casefold())
+        product_url = _allowed_shop_url(candidate.get("url"), sites)
+        if not name or not product_url:
+            continue
+
+        shop = _store_name(str(candidate.get("store") or ""), product_url)
+        stock_value = str(candidate.get("in_stock", True)).strip().casefold()
+        if stock_value in ("false", "no", "0", "out of stock", "unavailable"):
+            shops = out_of_stock.setdefault(name.casefold(), [])
+            if shop not in shops:
+                shops.append(shop)
+            continue
+
+        price = _positive_price(candidate.get("price"))
+        if price is None:
+            continue
+        accepted.append({
+            "name": name,
+            "store": shop,
+            "title": str(candidate.get("title") or "")[:400] or None,
+            "price": price,
+            "url": product_url[:1000],
+        })
+
+    if raw_items and not accepted and not out_of_stock:
+        raise ProcurementError(
+            "The online search returned listings, but none had a verifiable product name, "
+            "price and marketplace URL. Previous saved prices were kept; please retry."
+        )
+    return accepted, out_of_stock
+
+
 def check_online(db: Session, pr: PurchaseRequest) -> dict:
     """Search shopping sites for every item and store the prices found."""
     llm = get_llm()
@@ -218,47 +310,27 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
             user,
             sites,
             max_uses=min(2 + 2 * len(items) * len(sites), 40),
+            location_country=country.code,
         )
     except Exception as exc:
         log.warning("online price check failed: %s", exc)
         raise ProcurementError(f"Online price check failed: {exc}") from exc
 
-    names = {item["name"].lower(): item["name"] for item in items}
+    validated_items, oos = _validated_online_items(result, items, sites)
 
+    # Only replace the last successful check after the new response has passed
+    # structure, product-name, price and source-domain validation.
     db.execute(
         delete(OnlinePrice).where(OnlinePrice.group_id == group_id)
     )
 
     now = datetime.now(timezone.utc)
     kept: dict[tuple[str, str], OnlinePrice] = {}
-    oos: dict[str, list[str]] = {}
 
-    for item in result.get("items") or []:
-        name = names.get(str(item.get("name", "")).strip().lower())
-
-        if name and str(item.get("in_stock", True)).strip().lower() in (
-            "false", "no", "0"
-        ):
-            shop = _store_name(
-                str(item.get("store") or ""),
-                str(item.get("url") or ""),
-            )
-            if shop not in oos.setdefault(name.lower(), []):
-                oos[name.lower()].append(shop)
-            continue
-
-        try:
-            price = float(item.get("price"))
-        except (TypeError, ValueError):
-            continue
-
-        if not name or price <= 0:
-            continue
-
-        store = _store_name(
-            str(item.get("store") or ""),
-            str(item.get("url") or ""),
-        )
+    for item in validated_items:
+        name = item["name"]
+        store = item["store"]
+        price = item["price"]
 
         prev = kept.get((name, store))
         if prev is not None and prev.price <= price:
@@ -271,9 +343,9 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
             group_id=group_id,
             item_name=name,
             store=store,
-            title=(str(item.get("title") or "")[:400] or None),
+            title=item["title"],
             price=price,
-            url=(str(item.get("url") or "")[:1000] or None),
+            url=item["url"],
             checked_at=now,
         )
 
