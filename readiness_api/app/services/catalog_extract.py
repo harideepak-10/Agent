@@ -26,7 +26,19 @@ SUPPORTED_EXTENSIONS = {
 }
 
 SYSTEM = """
-You extract product rows from supplier documents for a property-readiness catalog.
+You extract catalog supply items from property setup documents, supplier lists,
+room-by-room checklists, tables, spreadsheets, and scanned PDFs.
+
+A document may be a checklist rather than a price list. Treat each physical
+supply/item listed under a room or area as a catalog product, even when no
+price or quantity is shown. Use the room/area as category. Examples include
+body wash, shampoo, towels, kitchen utensils, kettle, toaster, bedding,
+garbage bags, broom, mop, dust pan, vacuum, and air freshener.
+
+Do NOT extract cleaning instructions or service tasks as products. Ignore
+phrases such as "surface dust", "wipe/clean", "organise", "check and wipe",
+"make the bed", "vacuum and mop" when they describe an action rather than an
+item. Extract the actual physical items named in those instructions only.
 
 Return ONLY valid JSON in this structure:
 {
@@ -51,7 +63,11 @@ Return ONLY valid JSON in this structure:
 }
 
 Rules:
-- Extract only products explicitly present in the document.
+- Extract every physical supply/product explicitly listed in the document,
+  including items in checklist-style layouts and table cells.
+- Use the nearest room/area heading as category when available.
+- A list item with no quantity has quantity null; the application will use a
+  default catalog quantity of 1 for review.
 - Never invent missing product details.
 - Use null when information is unavailable.
 - Extract unit price, not line total.
@@ -234,9 +250,11 @@ def _extract_image(filename: str, data: bytes, llm) -> dict:
     )
 
     prompt = (
-        "Extract all visible product rows from this image. "
-        "Read tables, quantities and prices carefully. "
-        "Do not guess unreadable values."
+        "Extract all visible physical supply/product items from this image, "
+        "including room-wise checklists, tables, and multi-column layouts. "
+        "Use room headings as categories. Ignore cleaning instructions and "
+        "actions; extract the physical supplies named in them. Read quantities "
+        "and prices carefully. Do not guess unreadable values."
     )
     images = [(media_type, data, "Uploaded catalog attachment:")]
     try:
@@ -293,8 +311,10 @@ def _extract_scanned_pdf_page(data: bytes, page_index: int, llm) -> dict:
 
     prompt = (
         f"This is PDF page {page_index + 1}. Visually inspect the entire page, "
-        "including tables, multiple columns, checkboxes and small print. "
-        "Extract every actual product row. Preserve product name/specifications, "
+        "including tables, multiple columns, checklist rows, checkboxes and small print. "
+        "Extract every physical supply/product item, even if no price is shown. "
+        "Use room/area headings as categories. Ignore cleaning actions/instructions. "
+        "Preserve product name/specifications, "
         "brand/model/SKU, quantity, unit, unit price, currency and supplier. "
         "Ignore headings, subtotals, tax, shipping and totals. Do not guess unreadable values."
     )
@@ -445,6 +465,172 @@ def _extract_scanned_pdf(data: bytes) -> dict:
         if getattr(retry, "stop_reason", None) == "max_tokens":
             raise ValueError("The scanned PDF extraction was truncated. Split it into smaller PDF files and retry.")
         return _parse_json(retry_text)
+
+
+def _merge_product_group(rows: list[dict]) -> dict:
+    """Merge duplicate source rows without adding duplicate quantities."""
+    if len(rows) == 1:
+        return dict(rows[0])
+
+    def completeness(row: dict) -> tuple[int, float, int]:
+        fields = ("description", "quantity", "unit", "unit_price", "store", "sku", "brand", "model")
+        return (
+            sum(bool(row.get(field) not in (None, "")) for field in fields),
+            _confidence(row.get("confidence")),
+            len(str(row.get("name") or "")),
+        )
+
+    ordered = sorted(rows, key=completeness, reverse=True)
+    merged = dict(ordered[0])
+
+    # These checklist documents often repeat the same row on multiple pages
+    # or in a second source file. Do not add quantities together: repeated
+    # entries are evidence of the same requirement, not separate purchases.
+    quantities = [_number(row.get("quantity")) for row in rows]
+    quantities = [value for value in quantities if value is not None]
+    if quantities:
+        merged["quantity"] = max(quantities)
+
+    for field in ("unit", "category", "brand", "model", "sku", "unit_price", "currency", "product_url"):
+        if merged.get(field) in (None, "", "pcs"):
+            for row in ordered:
+                value = row.get(field)
+                if value not in (None, "", "pcs"):
+                    merged[field] = value
+                    break
+
+    stores = []
+    for row in rows:
+        value = str(row.get("store") or "").strip()
+        if value and value.casefold() not in {item.casefold() for item in stores}:
+            stores.append(value)
+    if stores:
+        merged["store"] = " / ".join(stores)[:60]
+
+    descriptions = []
+    for row in ordered:
+        value = str(row.get("description") or "").strip()
+        if value and value.casefold() not in {item.casefold() for item in descriptions}:
+            descriptions.append(value)
+    if descriptions:
+        merged["description"] = "\n".join(descriptions)[:4000]
+
+    notes = []
+    for row in rows:
+        value = str(row.get("notes") or "").strip()
+        if value and value.casefold() not in {item.casefold() for item in notes}:
+            notes.append(value)
+    if notes:
+        merged["notes"] = "\n".join(notes)[:1000]
+
+    source_files = []
+    for row in rows:
+        candidates = row.get("source_filenames") or [row.get("source_filename")]
+        if isinstance(candidates, str):
+            candidates = [candidates]
+        for candidate in candidates:
+            value = str(candidate or "").strip()
+            if value and value.casefold() not in {item.casefold() for item in source_files}:
+                source_files.append(value)
+    if source_files:
+        merged["source_filenames"] = source_files
+        merged["source_filename"] = ", ".join(source_files)
+
+    merged["confidence"] = max(_confidence(row.get("confidence")) for row in rows)
+    merged["merged_count"] = sum(int(row.get("merged_count") or 1) for row in rows)
+    return merged
+
+
+def merge_duplicate_products(products: list[dict], llm=None) -> list[dict]:
+    """Collapse exact and AI-identified semantic duplicates across all uploads.
+
+    The model only identifies duplicate row indexes. All merged field values
+    are selected deterministically from the original extracted rows, so it
+    cannot invent or rewrite product information.
+    """
+    if len(products) < 2:
+        return [dict(row) for row in products]
+
+    exact_groups: dict[tuple[str, str], list[dict]] = {}
+    for row in products:
+        key = (
+            normalized_name(str(row.get("category") or "general")),
+            normalized_name(str(row.get("name") or "")),
+        )
+        exact_groups.setdefault(key, []).append(dict(row))
+    exact_merged = [_merge_product_group(group) for group in exact_groups.values()]
+    if len(exact_merged) < 2:
+        return exact_merged
+
+    if llm is None:
+        try:
+            llm = get_llm()
+        except Exception:
+            llm = None
+    if llm is None or len(exact_merged) > 250:
+        return exact_merged
+
+    compact_rows = []
+    for index, row in enumerate(exact_merged):
+        compact_rows.append({
+            "index": index,
+            "source": row.get("source_filename"),
+            "area": row.get("category"),
+            "name": row.get("name"),
+            "description": row.get("description"),
+            "quantity": row.get("quantity"),
+            "unit": row.get("unit"),
+            "store": row.get("store"),
+        })
+
+    system = (
+        "You identify duplicate physical supply items in property setup documents. "
+        "Return JSON only: {\"duplicate_groups\":[[0,2],[4,5]]}. "
+        "Only group rows that refer to the same physical product in the same room/area. "
+        "Examples: 'Hair dryer' and 'Hairdryer' are duplicates; 'bath towel' and "
+        "'hand towel' are different; a kitchen garbage bin and washroom garbage bin "
+        "are different; kettle and toaster are different. Similar category words do "
+        "not make different products duplicates. Include only groups with 2 or more "
+        "indexes. Do not return singleton groups or product details."
+    )
+    prompt = "Compare these extracted rows from all uploaded documents and return duplicate index groups only:\n" + json.dumps(compact_rows, ensure_ascii=False)
+
+    try:
+        response = llm.complete_json(system, prompt)
+        raw_groups = response.get("duplicate_groups", []) if isinstance(response, dict) else []
+    except Exception:
+        raw_groups = []
+
+    used: set[int] = set()
+    groups: list[list[int]] = []
+    for raw_group in raw_groups if isinstance(raw_groups, list) else []:
+        if not isinstance(raw_group, list):
+            continue
+        indexes = []
+        for value in raw_group:
+            if isinstance(value, int) and 0 <= value < len(exact_merged) and value not in used:
+                indexes.append(value)
+        if len(indexes) < 2:
+            continue
+        indexes.sort()
+        # Enforce same room/area even if the model proposes an unsafe grouping.
+        areas = {normalized_name(str(exact_merged[index].get("category") or "general")) for index in indexes}
+        if len(areas) != 1:
+            continue
+        used.update(indexes)
+        groups.append(indexes)
+
+    output = []
+    grouped_at = {indexes[0]: indexes for indexes in groups}
+    for index, row in enumerate(exact_merged):
+        if index in used and index not in grouped_at:
+            continue
+        indexes = grouped_at.get(index)
+        if indexes:
+            output.append(_merge_product_group([exact_merged[item] for item in indexes]))
+        else:
+            output.append(row)
+    return output
 
 
 def normalized_name(value: str) -> str:

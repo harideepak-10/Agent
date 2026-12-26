@@ -495,7 +495,12 @@ function Decide({ plan, first, onDone, reload }) {
               if (cart.cart_url) {
                 if (amazonTab) amazonTab.location.href = cart.cart_url;
                 else window.location.assign(cart.cart_url);
-                toast("Amazon cart handoff is ready. Review it before checkout.");
+                toast(
+                  cart.status === "CART_VERIFIED"
+                    ? "Amazon items were added and verified in your cart. Review them before checkout."
+                    : "Amazon cart needs review. Check the item results before checkout.",
+                  cart.status === "CART_VERIFIED" ? "success" : "error"
+                );
               } else {
                 if (amazonTab) amazonTab.close();
                 toast(cart.message || "No Amazon products were selected.");

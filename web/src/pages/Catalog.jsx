@@ -132,10 +132,10 @@ export default function Catalog() {
     const invalid = selected.find(
       (p) =>
         !String(p.name || "").trim() ||
-        !Number.isFinite(Number(p.unit_price)) ||
-        Number(p.unit_price) <= 0 ||
-        !Number.isFinite(Number(p.quantity)) ||
-        Number(p.quantity) <= 0
+        !Number.isFinite(Number(p.unit_price ?? 0)) ||
+        Number(p.unit_price ?? 0) < 0 ||
+        !Number.isFinite(Number(p.quantity ?? 1)) ||
+        Number(p.quantity ?? 1) <= 0
     );
 
     if (invalid) {
@@ -354,8 +354,10 @@ export default function Catalog() {
         <h2>Upload supplier catalog</h2>
 
         <p className="muted">
-          Upload a supplier price list or product document. The agent extracts
-          product details for review. Nothing is added to the catalog until you
+          Upload one or multiple supplier lists, setup checklists, or product
+          documents (including scanned PDFs). The agent reads them together,
+          merges duplicate items across files, and prepares one clean list for
+          review. Missing prices can be added later. Nothing is saved until you
           confirm.
         </p>
 
@@ -471,7 +473,7 @@ export default function Catalog() {
                         type="number"
                         min="0.01"
                         step="0.01"
-                        value={p.quantity ?? ""}
+                        value={p.quantity ?? 1}
                         onChange={(e) =>
                           updateProduct(index, "quantity", e.target.value)
                         }
@@ -492,8 +494,9 @@ export default function Catalog() {
                     <td>
                       <input
                         type="number"
-                        min="0.01"
+                        min="0"
                         step="0.01"
+                        placeholder="Not provided"
                         value={p.unit_price ?? ""}
                         onChange={(e) =>
                           updateProduct(index, "unit_price", e.target.value)

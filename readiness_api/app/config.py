@@ -52,6 +52,11 @@ class Settings:
     # Amazon discovery: Tavily retrieves live candidates; Claude Haiku structures/ranks them.
     tavily_api_key: str = os.getenv("TAVILY_API_KEY", "")
     amazon_haiku_model: str = os.getenv("AMAZON_HAIKU_MODEL", "claude-haiku-4-5")
+    # Browserless authenticated Amazon India profile for approved cart preparation.
+    browserless_api_key: str = os.getenv("BROWSERLESS_API_KEY", "")
+    browserless_profile: str = os.getenv("BROWSERLESS_PROFILE", "amazon-in")
+    browserless_region: str = os.getenv("BROWSERLESS_REGION", "production-sfo.browserless.io")
+    browserless_session_timeout_ms: int = int(os.getenv("BROWSERLESS_SESSION_TIMEOUT_MS", "120000"))
 
     # --- purchasing ---
     # If a vendor's quote is more than this % above the approved estimate, it needs re-approval.

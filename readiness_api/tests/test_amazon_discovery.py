@@ -110,11 +110,20 @@ def test_prepare_cart_only_uses_lines_assigned_to_amazon(monkeypatch):
         "products": [{"asin": "B0ABCDEF12", "url": "https://www.amazon.in/dp/B0ABCDEF12",
                       "title": name, "price": 1000, "confidence": 0.9, "match_reason": "match"}]
     })
-    monkeypatch.setattr(amazon_router, "build_cart_url", lambda items, amazon_domain="amazon.in": f"https://www.{amazon_domain}/gp/aws/cart/add.html?x=1")
+    async def fake_add(items, domain):
+        assert len(items) == 1
+        assert items[0]["quantity"] == 2
+        return {"status": "CART_VERIFIED", "marketplace": domain,
+                "cart_url": f"https://www.{domain}/gp/cart/view.html",
+                "selected_items": [{"asin": "B0ABCDEF12", "status": "VERIFIED_IN_CART"}],
+                "verified_count": 1, "requested_count": 1}
+    monkeypatch.setattr(amazon_router, "add_approved_items_to_cart", fake_add)
 
-    result = amazon_router.prepare_amazon_cart(pr)
-    assert [x["item_name"] for x in result["selected_items"]] == ["Wooden dining chair"]
-    assert result["selected_items"][0]["quantity"] == 2
+    import asyncio
+    result = asyncio.run(amazon_router.prepare_amazon_cart(pr))
+    assert result["marketplace"] == "amazon.in"
+    assert result["status"] == "CART_VERIFIED"
+    assert result["verified_count"] == 1
     assert result["manual_items"][0]["item_name"] == "Side table"
     assert result["cart_url"].startswith("https://www.amazon.in/")
 

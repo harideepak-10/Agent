@@ -242,8 +242,11 @@ async def extract_catalog_attachment(
 
         # Run duplicate detection once over the combined batch so repeated
         # products across separate files are caught as well.
-        from ..services.catalog_extract import detect_duplicates
-        products = detect_duplicates(extracted, db)
+        from ..services.catalog_extract import detect_duplicates, merge_duplicate_products
+        # Compare rows from every uploaded document together. The AI only
+        # groups duplicate row indexes; source values are merged deterministically.
+        merged_products = merge_duplicate_products(extracted)
+        products = detect_duplicates(merged_products, db)
         return {
             "message": "Attachments processed successfully.",
             "attachment_keys": attachment_keys,
@@ -331,11 +334,11 @@ def confirm_catalog_attachment(
                 })
                 continue
 
-            if price <= 0:
+            if price < 0:
                 skipped.append({
                     "row": index,
                     "name": name,
-                    "reason": "A valid unit price is required",
+                    "reason": "Price cannot be negative",
                 })
                 continue
 

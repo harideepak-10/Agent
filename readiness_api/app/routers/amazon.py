@@ -10,6 +10,7 @@ from ..db import get_db
 from ..deps import get_pr, anyone, staff
 from ..models import PRStatus, PurchaseRequest, User
 from ..services.amazon_discovery import discover, build_cart_url
+from ..services.amazon_browser import add_approved_items_to_cart, AmazonBrowserError
 
 router = APIRouter(tags=["Amazon purchasing"], dependencies=[Depends(anyone)])
 
@@ -86,8 +87,12 @@ def amazon_cart_link(body: CartIn, pr: PurchaseRequest = Depends(get_pr), db: Se
 
 
 @router.post("/purchase-requests/{request_id}/amazon/prepare-cart", dependencies=[Depends(staff)])
-def prepare_amazon_cart(pr: PurchaseRequest = Depends(get_pr)):
-    """Prepare one country-specific Amazon cart from only the lines assigned to Amazon."""
+async def prepare_amazon_cart(pr: PurchaseRequest = Depends(get_pr)):
+    """Discover approved Amazon lines, add them with the saved profile, and verify the cart.
+
+    This action stops before checkout/payment. Non-Amazon marketplace lines are returned
+    separately and are never sent to Amazon.
+    """
     _approved_online_request(pr)
     amazon_domain = _amazon_domain(pr)
     amazon_lines = []
@@ -95,9 +100,7 @@ def prepare_amazon_cart(pr: PurchaseRequest = Depends(get_pr)):
     for line in pr.lines:
         store = str(line.buy_store or "").strip().casefold()
         host = urlparse(str(line.buy_url or "")).hostname or ""
-        if "amazon" in store or host in (
-            amazon_domain, f"www.{amazon_domain}"
-        ):
+        if "amazon" in store or host in (amazon_domain, f"www.{amazon_domain}"):
             amazon_lines.append(line)
         else:
             other_marketplace_lines.append({
@@ -109,12 +112,9 @@ def prepare_amazon_cart(pr: PurchaseRequest = Depends(get_pr)):
 
     if not amazon_lines:
         return {
-            "status": "NO_AMAZON_ITEMS",
-            "marketplace": amazon_domain,
-            "cart_url": None,
-            "selected_items": [],
-            "manual_items": other_marketplace_lines,
-            "message": "No products in this plan were assigned to Amazon. Other marketplace product links remain available in the purchase request.",
+            "status": "NO_AMAZON_ITEMS", "marketplace": amazon_domain,
+            "cart_url": None, "selected_items": [], "manual_items": other_marketplace_lines,
+            "message": "No products in this plan were assigned to Amazon. Other marketplace products were not sent to Amazon.",
         }
 
     selected = []
@@ -138,26 +138,18 @@ def prepare_amazon_cart(pr: PurchaseRequest = Depends(get_pr)):
             "price": product.get("price"),
             "confidence": product.get("confidence"),
             "match_reason": product.get("match_reason"),
-            "source_snippet": product.get("source_snippet"),
         })
     if unresolved:
         raise HTTPException(
             422,
             "No sufficiently verified Amazon match was found for: " + ", ".join(unresolved)
-            + ". No cart was generated; use the manual product search to review alternatives.",
+            + ". No products were added; review the matches manually.",
         )
+
     try:
-        url = build_cart_url(
-            [{"asin": item["asin"], "quantity": item["quantity"]} for item in selected],
-            amazon_domain,
-        )
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    return {
-        "status": "LINK_READY",
-        "marketplace": amazon_domain,
-        "cart_url": url,
-        "selected_items": selected,
-        "manual_items": other_marketplace_lines,
-        "message": f"Amazon cart handoff is ready for {amazon_domain}. Review the products, sellers, current prices and quantities before checkout.",
-    }
+        result = await add_approved_items_to_cart(selected, amazon_domain)
+    except AmazonBrowserError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    result["manual_items"] = other_marketplace_lines
+    return result
+

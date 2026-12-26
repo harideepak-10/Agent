@@ -112,6 +112,9 @@ class CatalogItemUpdate(BaseModel):
 
 class CatalogItemOut(CatalogItemIn, ORM):
     id: int
+    # Imported checklist items may not include a price yet; zero represents
+    # "not provided" until online pricing or an admin fills it in.
+    unit_price_estimate: float = Field(0, ge=0)
 
 
 class ChecklistLine(BaseModel):
