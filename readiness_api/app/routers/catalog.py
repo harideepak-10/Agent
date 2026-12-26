@@ -349,14 +349,25 @@ def confirm_catalog_attachment(
 
             sku = str(product.get("sku") or "").strip() or None
 
-            # Recheck duplicates at confirmation time because the
-            # catalog may have changed since extraction.
-            existing = db.scalar(
-                select(CatalogItem).where(
-                    CatalogItem.active.is_(True),
-                    CatalogItem.name.ilike(name),
-                ).limit(1)
-            )
+            # A repeated row in the same upload must never create or update
+            # the same catalog record a second time.
+            if product.get("duplicate_status") == "duplicate_in_upload":
+                skipped.append({
+                    "row": index,
+                    "name": name,
+                    "reason": "Repeated product in this upload; handled by its first occurrence.",
+                })
+                continue
+
+            # Recheck matches at confirmation time. The catalog may have
+            # changed since extraction, so never trust the preview alone.
+            existing = None
+            matched = product.get("matched_catalog_item") or {}
+            matched_id = matched.get("id") if isinstance(matched, dict) else None
+            if matched_id:
+                existing = db.get(CatalogItem, matched_id)
+                if existing is not None and not existing.active:
+                    existing = None
 
             if not existing and sku:
                 existing = db.scalar(
@@ -366,14 +377,18 @@ def confirm_catalog_attachment(
                     ).limit(1)
                 )
 
-            if existing:
-                skipped.append({
-                    "row": index,
-                    "name": name,
-                    "reason": f"Already exists as {existing.name}",
-                    "existing_item_id": existing.id,
-                })
-                continue
+            if not existing:
+                normalized = re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
+                for candidate in db.scalars(
+                    select(CatalogItem).where(CatalogItem.active.is_(True))
+                ).all():
+                    candidate_names = (candidate.name, candidate.search_name)
+                    if any(
+                        re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip() == normalized
+                        for value in candidate_names
+                    ):
+                        existing = candidate
+                        break
 
             brand = str(product.get("brand") or "").strip()
             model = str(product.get("model") or "").strip()
@@ -393,6 +408,36 @@ def confirm_catalog_attachment(
                     if description
                     else extra
                 )
+
+            if existing is not None:
+                # Existing products are updated in place. Keep their stable
+                # catalog key and only replace fields present in the upload.
+                if product.get("category"):
+                    existing.category = str(product["category"])[:64]
+                if product.get("unit"):
+                    existing.unit = str(product["unit"])[:20]
+                if quantity > 0:
+                    existing.qty = quantity
+                if price > 0:
+                    existing.unit_price_estimate = price
+                if sku:
+                    existing.store_sku = sku
+                if search_name:
+                    existing.search_name = search_name[:200]
+                if product.get("store"):
+                    existing.store = str(product["store"])[:60]
+                if product.get("product_url"):
+                    existing.product_url = str(product["product_url"])[:1000]
+                if description:
+                    existing.description = description
+                db.flush()
+                saved.append({
+                    "id": existing.id,
+                    "name": existing.name,
+                    "key": existing.key,
+                    "action": "updated",
+                })
+                continue
 
             item = CatalogItem(
                 key=_make_catalog_key(name, db),
@@ -426,6 +471,7 @@ def confirm_catalog_attachment(
                 "id": item.id,
                 "name": item.name,
                 "key": item.key,
+                "action": "created",
             })
 
         db.commit()
@@ -444,6 +490,8 @@ def confirm_catalog_attachment(
     return {
         "message": "Catalog import completed.",
         "saved_count": len(saved),
+        "created_count": sum(1 for row in saved if row.get("action") == "created"),
+        "updated_count": sum(1 for row in saved if row.get("action") == "updated"),
         "skipped_count": len(skipped),
         "saved": saved,
         "skipped": skipped,

@@ -29,10 +29,19 @@ def create_vendor(body: VendorIn, db: Session = Depends(get_db)):
 
 
 @router.get("", response_model=list[VendorOut])
-def list_vendors(db: Session = Depends(get_db)):
-    stmt = select(Vendor).where((Vendor.notes.is_(None)) | (Vendor.notes != "system:online")) \
+def list_vendors(
+    include_inactive: bool = False,
+    db: Session = Depends(get_db),
+):
+    stmt = (
+        select(Vendor)
+        .where((Vendor.notes.is_(None)) | (Vendor.notes != "system:online"))
         .order_by(Vendor.priority, Vendor.name)
-    stmt = stmt.where(Vendor.active.is_(True))
+    )
+    # Purchase integrations keep the default active-only behaviour.
+    # The vendor management screen opts in to viewing inactive vendors.
+    if not include_inactive:
+        stmt = stmt.where(Vendor.active.is_(True))
     return db.scalars(stmt).all()
 
 

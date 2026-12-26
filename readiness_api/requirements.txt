@@ -14,3 +14,4 @@ pytest>=8.0
 Pillow>=10.4
 pillow-heif>=0.18
 pypdf>=5.0.0
+PyMuPDF>=1.24

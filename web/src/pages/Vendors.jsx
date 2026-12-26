@@ -10,7 +10,7 @@ export default function Vendors() {
   const toast = useToast();
   const [modal, open] = useModal();
   const { data, error, reload } = useLoad(async () => {
-    const [list, scores] = await Promise.all([get("/vendors"), get("/reports/vendors").catch(() => [])]);
+    const [list, scores] = await Promise.all([get("/vendors?include_inactive=true"), get("/reports/vendors").catch(() => [])]);
     return list.map((v) => ({ ...v, score: scores.find((s) => s.vendor_id === v.id) }));
   }, []);
 
@@ -19,6 +19,7 @@ export default function Vendors() {
       onSubmit={async (fd) => {
         const o = formToObject(fd, { numbers: ["priority"], lists: ["cities"] });
         o.categories = ["*"];
+        o.active = fd.get("active") === "on";
         if (v.id) await patch(`/vendors/${v.id}`, o); else await post("/vendors", o);
         toast(v.id ? "Vendor saved" : "Vendor added"); reload();
       }}>
@@ -31,6 +32,7 @@ export default function Vendors() {
           hint="Required when the channel includes Email." />
         <Field name="whatsapp" label="WhatsApp number" value={v.whatsapp} placeholder="+14165550123" />
         <Field name="priority" label="Priority (1 = first choice)" type="number" min={1} value={v.priority ?? 100} />
+        <label className="field"><span>Active</span><input type="checkbox" name="active" defaultChecked={v.active ?? true} /><small className="muted">Only active vendors are considered for new purchase requests.</small></label>
         <Field name="cities" label="Cities served (comma separated, leave empty for everywhere)" value={(v.cities || []).join(", ")} wide placeholder="Toronto, Mumbai" />
         <Field name="notes" label="Notes" type="textarea" value={v.notes} wide />
       </div>
@@ -57,7 +59,7 @@ export default function Vendors() {
               <span><Icon name="pin" size={15} /><span>{(v.cities || []).join(", ") || "Everywhere"}</span></span>
             </div>
             <Scorecard s={v.score} />
-            <div className="vfoot"><span className="prio">Priority<b>{v.priority}</b></span>
+            <div className="vfoot"><span className="prio">Priority<b>{v.priority}</b></span><span className={`status ${v.active ? "good" : "muted"}`}>{v.active ? "Active" : "Inactive"}</span>
               <button className="btn ghost sm" onClick={() => form(v)}><Icon name="edit" size={14} />Edit</button></div>
           </article>))}
         </div>

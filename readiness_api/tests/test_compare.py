@@ -392,37 +392,3 @@ def test_catalog_search_name_is_sent_to_the_online_check(client, sent, monkeypat
     client.post(f"/purchase-requests/{pr['id']}/online-prices")
     assert '"search_for": "Prestige PKOSS 1.5L kettle"' in seen[0]
     assert seen[0].count("search_for") == 1                     # only items that have one
-
-
-def test_online_price_search_splits_batch_when_ai_response_is_truncated(client, monkeypatch, first_accept):
-    """A truncated multi-item response is retried as smaller product batches."""
-    import json
-    import app.services.compare as cm
-
-    class TruncatingClaude(AnthropicClient):
-        calls = []
-
-        def __init__(self):
-            pass
-
-        def search_json(self, system, user, domains, max_uses=10, location_country=None):
-            payload = json.loads(user.split("Items:\n", 1)[1])
-            self.calls.append([item["name"] for item in payload])
-            if len(payload) > 1:
-                raise ValueError("The online search response was truncated because output was too large")
-            item = payload[0]
-            site = domains[0]
-            return {"items": [{
-                "name": item["name"], "store": "Amazon", "title": item["name"],
-                "price": 25, "url": f"https://{site}/dp/TEST", "in_stock": True,
-            }]}
-
-    monkeypatch.setattr(cm, "get_llm", lambda: TruncatingClaude())
-    TruncatingClaude.calls = []
-    pid = setup(client)
-    pr = next(iter(by_vendor(client, pid).values()))
-    response = client.post(f"/purchase-requests/{pr['id']}/online-prices")
-    assert response.status_code == 200
-    assert len(TruncatingClaude.calls) >= 3
-    assert all(len(batch) == 1 for batch in TruncatingClaude.calls[1:])
-    assert len(response.json()["rows"]) >= 2

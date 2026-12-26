@@ -267,45 +267,42 @@ def _pdf_page_texts(data: bytes) -> list[str]:
     return [(page.extract_text() or "").strip() for page in reader.pages]
 
 
-def _extract_scanned_pdf_page(data: bytes, page_index: int) -> dict:
-    """Send a single scanned page to Anthropic, avoiding whole-document truncation."""
-    if settings.llm_provider.lower() != "anthropic" or not settings.anthropic_api_key:
+def _extract_scanned_pdf_page(data: bytes, page_index: int, llm) -> dict:
+    """Render one PDF page and use vision/OCR, keeping each request bounded."""
+    if not getattr(llm, "supports_images", False):
         raise ValueError(
-            f"PDF page {page_index + 1} is scanned and has no readable text. "
-            "Scanned-page extraction requires LLM_PROVIDER=anthropic and ANTHROPIC_API_KEY."
+            f"PDF page {page_index + 1} has no usable text layer. "
+            "Image-based PDF reading requires the Anthropic vision model and a valid API key."
         )
 
-    from pypdf import PdfReader, PdfWriter
-    import anthropic
+    try:
+        import fitz  # PyMuPDF: renders vector/scanned PDF pages for vision OCR.
+    except ImportError as exc:
+        raise ValueError(
+            "PDF image reading dependency is missing. Install the project requirements, including PyMuPDF."
+        ) from exc
 
-    reader = PdfReader(io.BytesIO(data))
-    writer = PdfWriter()
-    writer.add_page(reader.pages[page_index])
-    output = io.BytesIO()
-    writer.write(output)
-    page_bytes = output.getvalue()
+    document = fitz.open(stream=data, filetype="pdf")
+    try:
+        page = document.load_page(page_index)
+        # 2x scale keeps small table text legible without sending a huge image.
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+        image_bytes = pixmap.tobytes("png")
+    finally:
+        document.close()
 
-    client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
-    content = [
-        {"type": "document", "source": {
-            "type": "base64", "media_type": "application/pdf",
-            "data": base64.b64encode(page_bytes).decode("utf-8"),
-        }},
-        {"type": "text", "text": (
-            f"Extract every product line from page {page_index + 1}. "
-            "Preserve names, quantities, units and prices. Ignore totals and headings."
-        )},
-    ]
-    response = client.messages.create(
-        model=settings.anthropic_model,
-        max_tokens=4096,
-        system=SYSTEM + "\nReturn valid JSON only.",
-        messages=[{"role": "user", "content": content}],
+    prompt = (
+        f"This is PDF page {page_index + 1}. Visually inspect the entire page, "
+        "including tables, multiple columns, checkboxes and small print. "
+        "Extract every actual product row. Preserve product name/specifications, "
+        "brand/model/SKU, quantity, unit, unit price, currency and supplier. "
+        "Ignore headings, subtotals, tax, shipping and totals. Do not guess unreadable values."
     )
-    text = "".join(block.text for block in response.content if getattr(block, "type", "") == "text")
-    if getattr(response, "stop_reason", None) == "max_tokens":
-        raise ValueError(f"Scanned PDF page {page_index + 1} was too large to extract. Please split that page/document.")
-    return _parse_json(text)
+    return llm.complete_json(
+        SYSTEM + "\nUse visual OCR. Return every visible product row in valid JSON.",
+        prompt,
+        images=[("image/png", image_bytes, f"Rendered PDF page {page_index + 1}")],
+    )
 
 
 def _extract_pdf(llm, data: bytes) -> dict:
@@ -317,14 +314,17 @@ def _extract_pdf(llm, data: bytes) -> dict:
     extracted: list[dict] = []
     text_pages: list[tuple[int, str]] = []
     for index, page_text in enumerate(page_texts):
-        if page_text:
+        # Some supplier PDFs contain a broken/partial text layer over a scanned
+        # page. A few extracted characters are not enough to trust the page.
+        usable_text = len(re.sub(r"\s+", "", page_text)) >= 35
+        if usable_text:
             text_pages.append((index, page_text))
         else:
             # Flush readable pages before processing a scanned page so page order is retained.
             if text_pages:
                 extracted.extend(_extract_pdf_text_pages(llm, text_pages))
                 text_pages = []
-            page_result = _extract_scanned_pdf_page(data, index)
+            page_result = _extract_scanned_pdf_page(data, index, llm)
             extracted.extend(_clean_rows(page_result.get("products")))
 
     if text_pages:
@@ -600,6 +600,18 @@ def detect_duplicates(
                     matched_item = best_match
                     similarity = round(best_score, 3)
 
+            # Upload-level duplicates take precedence even when both rows
+            # independently match the same existing catalog item.
+            uploaded_match = None
+            if extracted_sku:
+                uploaded_match = uploaded_by_sku.get(extracted_sku)
+            if uploaded_match is None and extracted_name:
+                uploaded_match = uploaded_by_name.get(extracted_name)
+            if uploaded_match is not None:
+                duplicate_status = "duplicate_in_upload"
+                matched_uploaded_product = uploaded_match
+                similarity = 1.0
+
             # Remember this row for subsequent rows in the upload.
             # First occurrence remains the reference row.
             if extracted_name:
@@ -619,6 +631,18 @@ def detect_duplicates(
                         "name": product["name"],
                     },
                 )
+
+        # Carry forward catalog values when the source document omits them,
+        # so confirming an update does not fail validation or erase known data.
+        if matched_item is not None:
+            if result.get("quantity") is None:
+                result["quantity"] = matched_item.qty
+            if result.get("unit_price") is None:
+                result["unit_price"] = matched_item.unit_price_estimate
+            if not result.get("unit") or result.get("unit") == "pcs":
+                result["unit"] = matched_item.unit or "pcs"
+            if not result.get("category") or result.get("category") == "General":
+                result["category"] = matched_item.category or "General"
 
         result["duplicate_status"] = duplicate_status
 

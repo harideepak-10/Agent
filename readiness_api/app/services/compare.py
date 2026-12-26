@@ -16,7 +16,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
-from sqlalchemy import delete, inspect as sa_inspect, select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -296,138 +296,48 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
     if not items:
         raise ProcurementError("No items to check")
 
-    def run_search_batch(batch: list[dict], batch_sites: list[str]) -> tuple[list[dict], dict[str, list[str]], set[str]]:
-        """Search a small batch; recursively narrow scope if Claude truncates."""
-        user = (
-            f"Sites: {', '.join(batch_sites)}\n"
-            f"Ship to: {country.name}\n"
-            f"Currency: {currency}\n"
-            f"Items:\n"
-            + json.dumps(batch, ensure_ascii=False)
+    user = (
+        f"Sites: {', '.join(sites)}\n"
+        f"Ship to: {country.name}\n"
+        f"Currency: {currency}\n"
+        f"Items:\n"
+        + json.dumps(items, ensure_ascii=False)
+    )
+
+    try:
+        result = llm.search_json(
+            online_system(country.name, currency, sites),
+            user,
+            sites,
+            max_uses=min(2 + 2 * len(items) * len(sites), 40),
+            location_country=country.code,
         )
-        try:
-            result = llm.search_json(
-                online_system(country.name, currency, batch_sites),
-                user,
-                batch_sites,
-                max_uses=min(2 * len(batch) * len(batch_sites), 12),
-                location_country=country.code,
-            )
-            found, stock = _validated_online_items(result, batch, batch_sites)
-            return found, stock, {str(item["name"]).casefold() for item in batch}
-        except Exception as exc:
-            message = str(exc).casefold()
-            truncated = "truncat" in message or "max_tokens" in message or "output was too large" in message
-            if not truncated:
-                raise
-            # First reduce the number of products. If one product still exceeds
-            # the response budget, search one marketplace at a time.
-            if len(batch) > 1:
-                midpoint = max(1, len(batch) // 2)
-                parts = []
-                for smaller_batch in (batch[:midpoint], batch[midpoint:]):
-                    try:
-                        parts.append(run_search_batch(smaller_batch, batch_sites))
-                    except Exception as child_exc:
-                        failures.append(
-                            f"{', '.join(str(item['name']) for item in smaller_batch)}: {child_exc}"
-                        )
-                if not parts:
-                    raise
-                return (
-                    [item for part in parts for item in part[0]],
-                    _merge_stock(*(part[1] for part in parts)),
-                    set().union(*(part[2] for part in parts)),
-                )
-            if len(batch_sites) > 1:
-                combined_items: list[dict] = []
-                combined_stock: dict[str, list[str]] = {}
-                completed: set[str] = set()
-                site_failures = []
-                for site in batch_sites:
-                    try:
-                        found, stock, done = run_search_batch(batch, [site])
-                        combined_items.extend(found)
-                        combined_stock = _merge_stock(combined_stock, stock)
-                        completed |= done
-                    except Exception as site_exc:
-                        site_failures.append(f"{site}: {site_exc}")
-                if site_failures:
-                    failures.extend(
-                        f"{item['name']} ({detail})" for item in batch for detail in site_failures
-                    )
-                    # Do not delete prior prices unless every requested site was checked.
-                    completed.clear()
-                if not combined_items and not completed and len(site_failures) == len(batch_sites):
-                    raise ValueError("; ".join(site_failures))
-                return combined_items, combined_stock, completed
-            # A single product on a single site is already the smallest safe
-            # unit; propagate its real failure instead of looping indefinitely.
-            raise
+    except Exception as exc:
+        log.warning("online price check failed: %s", exc)
+        raise ProcurementError(f"Online price check failed: {exc}") from exc
 
-    def _merge_stock(*values: dict[str, list[str]]) -> dict[str, list[str]]:
-        merged: dict[str, list[str]] = {}
-        for value in values:
-            for name, stores in value.items():
-                target = merged.setdefault(name, [])
-                target.extend(store for store in stores if store not in target)
-        return merged
+    validated_items, oos = _validated_online_items(result, items, sites)
 
-    validated_items: list[dict] = []
-    oos: dict[str, list[str]] = {}
-    fully_checked: set[str] = set()
-    failures: list[str] = []
-    # Start with at most two products per AI request. Larger plans therefore
-    # cannot create one oversized all-products response.
-    for offset in range(0, len(items), 2):
-        batch = items[offset:offset + 2]
-        try:
-            found, stock, checked = run_search_batch(batch, sites)
-            validated_items.extend(found)
-            oos = _merge_stock(oos, stock)
-            fully_checked |= checked
-        except Exception as exc:
-            names_in_batch = ", ".join(str(item["name"]) for item in batch)
-            failures.append(f"{names_in_batch}: {exc}")
-            log.warning("online price batch failed for %s: %s", names_in_batch, exc)
-
-    if not fully_checked:
-        detail = failures[0] if failures else "No marketplace search completed."
-        raise ProcurementError(f"Online price check failed. No products were checked successfully. {detail}")
-
-    # Replace only products whose complete marketplace search succeeded. Keep
-    # previous prices for products whose search failed, and merge new results.
+    # Only replace the last successful check after the new response has passed
+    # structure, product-name, price and source-domain validation.
     db.execute(
-        delete(OnlinePrice).where(
-            OnlinePrice.group_id == group_id,
-            OnlinePrice.item_name.in_([item["name"] for item in items if item["name"].casefold() in fully_checked]),
-        )
+        delete(OnlinePrice).where(OnlinePrice.group_id == group_id)
     )
 
     now = datetime.now(timezone.utc)
     kept: dict[tuple[str, str], OnlinePrice] = {}
-
-    # Existing rows for failed batches are retained; only add a new result when
-    # it improves the saved price for that same item/store.
-    for old in db.scalars(select(OnlinePrice).where(OnlinePrice.group_id == group_id)):
-        key = (old.item_name.casefold(), old.store.casefold())
-        kept[key] = old
 
     for item in validated_items:
         name = item["name"]
         store = item["store"]
         price = item["price"]
 
-        key = (name.casefold(), store.casefold())
-        prev = kept.get(key)
+        prev = kept.get((name, store))
         if prev is not None and prev.price <= price:
             continue
 
         if prev is not None:
-            if sa_inspect(prev).persistent:
-                db.delete(prev)
-            else:
-                db.expunge(prev)
+            db.expunge(prev)
 
         op = OnlinePrice(
             group_id=group_id,
@@ -439,7 +349,7 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
             checked_at=now,
         )
 
-        kept[key] = op
+        kept[(name, store)] = op
         db.add(op)
 
     for m in members:
@@ -450,13 +360,7 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
     db.flush()
     apply_flags(db, pr)
 
-    result_plan = plan(db, pr)
-    if failures:
-        result_plan["online_price_warning"] = (
-            "Some products could not be checked; their previous saved prices were kept. "
-            + " | ".join(failures[:4])
-        )
-    return result_plan
+    return plan(db, pr)
 
 
 def ensure_online_checked(db: Session, members: list[PurchaseRequest]) -> str:

@@ -21,15 +21,15 @@ const ruleText = (i) =>
       : `${qty(i.qty)} ${words(i.qty_rule)}`;
 
 const duplicateLabel = (status) => ({
-  new: "New product",
-  already_exists: "Already exists",
-  possible_duplicate: "Possible duplicate",
+  new: "New product — will create",
+  already_exists: "Existing product — will update",
+  possible_duplicate: "Possible duplicate — review before selecting",
   duplicate_in_upload: "Repeated in attachment",
 }[status] || "Needs review");
 
 const initialSelection = (product) =>
-  product.confidence >= 0.7 &&
-  (!product.duplicate_status || product.duplicate_status === "new");
+  product.duplicate_status === "already_exists" ||
+  (product.confidence >= 0.7 && (!product.duplicate_status || product.duplicate_status === "new"));
 
 export default function Catalog() {
   const toast = useToast();
@@ -158,7 +158,7 @@ export default function Catalog() {
       });
 
       toast(
-        `Saved ${result.saved_count} product(s). Skipped ${result.skipped_count} product(s).`
+        `Created ${result.created_count ?? result.saved_count} new, updated ${result.updated_count ?? 0}, skipped ${result.skipped_count} product(s).`
       );
 
       setAttachments([]);
@@ -558,8 +558,7 @@ export default function Catalog() {
           </div>
 
           <p className="muted">
-            Low-confidence products and detected duplicates are initially
-            unchecked. Review every selected row before saving.
+            New products are created. Exact matches already in the catalog are selected for update. Possible matches and repeated rows are left unchecked for review; repeated rows are not inserted twice.
           </p>
         </section>
       )}
