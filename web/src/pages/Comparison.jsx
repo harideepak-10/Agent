@@ -43,6 +43,15 @@ export default function Comparison({ prs, onChange }) {
     (p) => !p.buy_online && p.channel !== "online_store"
   );
   const onlinePr = members.find((p) => p.buy_online && !CLOSED.includes(p.status));
+  const amazonRows = (onlinePr?.lines || [])
+    .filter((line) =>
+      String(line.buy_store || "").toLowerCase().includes("amazon") ||
+      (() => {
+        try { return new URL(line.buy_url).hostname.toLowerCase().includes("amazon."); }
+        catch { return false; }
+      })()
+    )
+    .map((line) => ({ name: line.name, qty: line.qty }));
   const vendorNames = vendorPrs.map((p) => p.vendor_name);
   // A no-local-vendor plan uses a hidden online-store placeholder to retain
   // the approval and comparison lifecycle, not as a real vendor option.
@@ -253,7 +262,9 @@ export default function Comparison({ prs, onChange }) {
         </div>
       )}
 
-      {!pending.length && <AmazonShopping requestId={onlinePr?.id || first.id} rows={plan.rows} />}
+      {!pending.length && onlinePr && amazonRows.length > 0 && (
+        <AmazonShopping requestId={onlinePr.id} rows={amazonRows} />
+      )}
 
       {vendorPrs
         .filter((p) =>
@@ -451,8 +462,8 @@ function Decide({ plan, first, onDone, reload }) {
           "The selected vendors will receive their orders. Items selected from online marketplaces will be added to your Buy online list."
         }
         onSubmit={async () => {
-          // Open a blank tab during the user's click so browser popup blockers
-          // do not block the Amazon cart after the asynchronous AI workflow.
+          // Open a blank tab during the user's click so popup blockers do not
+          // block the Amazon handoff after the asynchronous matching workflow.
           const amazonTab = window.open("about:blank", "_blank");
           try {
             await post(`/purchase-requests/${first.id}/decide`, {
@@ -460,28 +471,48 @@ function Decide({ plan, first, onDone, reload }) {
                 plan.offers.map((o) => [o.key, pickOf(o)])
               ),
             });
+          } catch (error) {
+            if (amazonTab) amazonTab.close();
+            throw error;
+          }
+
+          // The decision is now saved. Amazon matching is a separate step:
+          // a search failure must not make the user think the plan was rolled back.
+          try {
             const refreshedPlan = await get(`/purchase-requests/${first.id}/plan`);
             const members = await Promise.all(
               refreshedPlan.vendors.map((v) => get(`/purchase-requests/${v.request_id}`))
             );
-            const onlineRequest = members.find((member) => member.buy_online && member.status === "approved");
+            const onlineRequest = members.find(
+              (member) => member.buy_online && member.status === "approved"
+            );
             if (onlineRequest) {
-              toast("Selections confirmed. AI is checking Amazon products…");
-              const cart = await post(`/purchase-requests/${onlineRequest.id}/amazon/prepare-cart`, {});
-              if (amazonTab) amazonTab.location.href = cart.cart_url;
-              else window.location.assign(cart.cart_url);
-              toast("Verified products added to your Amazon cart link.");
+              toast("Selections confirmed. Checking products assigned to Amazon…");
+              const cart = await post(
+                `/purchase-requests/${onlineRequest.id}/amazon/prepare-cart`,
+                {}
+              );
+              if (cart.cart_url) {
+                if (amazonTab) amazonTab.location.href = cart.cart_url;
+                else window.location.assign(cart.cart_url);
+                toast("Amazon cart handoff is ready. Review it before checkout.");
+              } else {
+                if (amazonTab) amazonTab.close();
+                toast(cart.message || "No Amazon products were selected.");
+              }
             } else if (amazonTab) {
               amazonTab.close();
             }
-            toast("Plan confirmed");
-            onDone();
-          } catch (error) {
-            if (amazonTab) {
-              amazonTab.close();
-            }
-            throw error;
+          } catch (cartError) {
+            if (amazonTab) amazonTab.close();
+            toast(
+              `Plan confirmed, but automatic Amazon matching needs review: ${cartError.message}. Use the Amazon product search below.`,
+              "error"
+            );
           }
+
+          close();
+          onDone();
         }}
       >
         <div className="approve-lines">
@@ -685,10 +716,6 @@ function Decide({ plan, first, onDone, reload }) {
           : "No active vendors are registered for these item categories. The AI checks the supported online marketplaces; any available prices appear above for selection."}
       </p>
 
-      {!plan.vendor_columns.some((v) => v.status === "pending_approval") && (
-        <AmazonShopping requestId={first.id} rows={plan.offers} />
-      )}
-
       {staff && (
         <div className="pr-actions" style={{ marginTop: 12 }}>
           <button className="btn primary sm" onClick={confirm}>
@@ -777,7 +804,7 @@ function AmazonShopping({ requestId, rows }) {
   const selectedCount = Object.keys(selected).length;
   return (
     <section className="panel" style={{ marginTop: 16 }}>
-      <div className="pr-head"><div><h3>Amazon.in product search</h3><p className="muted">Tavily finds live Amazon listings; Claude Haiku matches them to approved items. Select the matching product for each item, then add the selected list to one Amazon cart.</p></div></div>
+      <div className="pr-head"><div><h3>Amazon product search</h3><p className="muted">Tavily finds live Amazon listings; Claude Haiku matches them to approved items. Select the matching product for each item, then add the selected list to one Amazon cart.</p></div></div>
       {rows.map((row) => (
         <div key={row.name} style={{ borderTop: "1px solid var(--line, #ddd)", padding: "12px 0" }}>
           <div className="pr-actions" style={{ justifyContent: "space-between" }}>
@@ -795,8 +822,7 @@ function AmazonShopping({ requestId, rows }) {
       ))}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="pr-actions">
-        <button className="btn primary sm" disabled={!selectedCount || !!busy} onClick={() => openCart("add")}>{busy === "add" ? "Preparing cart…" : `Add All to Cart (${selectedCount})`}</button>
-        <button className="btn ghost sm" disabled={!selectedCount || !!busy} onClick={() => openCart("purchase")}>{busy === "purchase" ? "Opening Amazon…" : `Purchase All (${selectedCount})`}</button>
+        <button className="btn primary sm" disabled={!selectedCount || !!busy} onClick={() => openCart("add")}>{busy === "add" ? "Preparing cart…" : `Prepare Amazon cart (${selectedCount})`}</button>
       </div>
       {cartUrl && <p className="muted">Amazon cart opened. Check that every selected item and quantity is correct, review current prices and delivery details, then complete checkout on Amazon. This app does not place the order or process payment. <a href={cartUrl} target="_blank" rel="noreferrer">Open cart again</a>.</p>}
     </section>
