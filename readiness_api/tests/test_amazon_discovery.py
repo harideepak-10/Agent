@@ -127,3 +127,13 @@ def test_amazon_cart_url_uses_the_requested_country_domain():
     assert url == "https://www.amazon.ca/dp/B0ABC12345"
     cart = build_cart_url([{"asin": "B0ABC12345", "quantity": 1}], "amazon.ca")
     assert cart.startswith("https://www.amazon.ca/gp/aws/cart/add.html?")
+
+
+def test_amazon_domain_temporarily_forces_india_for_any_property():
+    from types import SimpleNamespace
+    from app.routers.amazon import _amazon_domain
+
+    canada_property = SimpleNamespace(property=SimpleNamespace(country="Canada"))
+    india_property = SimpleNamespace(property=SimpleNamespace(country="India"))
+    assert _amazon_domain(canada_property) == "amazon.in"
+    assert _amazon_domain(india_property) == "amazon.in"

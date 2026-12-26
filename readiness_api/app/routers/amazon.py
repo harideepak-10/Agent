@@ -6,10 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ..config import settings
 from ..db import get_db
 from ..deps import get_pr, anyone, staff
-from ..marketplaces import profile
 from ..models import PRStatus, PurchaseRequest, User
 from ..services.amazon_discovery import discover, build_cart_url
 
@@ -17,11 +15,13 @@ router = APIRouter(tags=["Amazon purchasing"], dependencies=[Depends(anyone)])
 
 
 def _amazon_domain(pr: PurchaseRequest) -> str:
-    country = getattr(getattr(pr, "property", None), "country", None)
-    amazon_domain = profile(country, settings.market_country).amazon
-    if not amazon_domain:
-        raise HTTPException(422, "Amazon is not available for this property's country.")
-    return amazon_domain
+    """Temporarily route all Amazon product searches and cart handoffs to India.
+
+    This is intentionally independent of the property's country while the project is
+    being tested with an Amazon India account. Other marketplace and property-country
+    behavior remains unchanged.
+    """
+    return "amazon.in"
 
 
 class SearchIn(BaseModel):
