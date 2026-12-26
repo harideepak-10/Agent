@@ -392,3 +392,25 @@ def test_catalog_search_name_is_sent_to_the_online_check(client, sent, monkeypat
     client.post(f"/purchase-requests/{pr['id']}/online-prices")
     assert '"search_for": "Prestige PKOSS 1.5L kettle"' in seen[0]
     assert seen[0].count("search_for") == 1                     # only items that have one
+
+
+def test_best_price_cannot_confirm_with_checklist_items_left_unassigned(client, sent, monkeypatch):
+    fake_ai(monkeypatch)
+    pid = setup(client, vendors=(), include_other_city=False)
+    draft = client.get("/purchase-requests", params={"property_id": pid}).json()[0]
+    approved = client.post(f"/purchase-requests/{draft['id']}/approve", json={})
+    assert approved.status_code == 200, approved.text
+    plan = client.get(f"/purchase-requests/{draft['id']}/plan").json()
+    kettle = next(o for o in plan["offers"] if o["name"] == "Electric kettle (1.7 L)")
+    iron = next(o for o in plan["offers"] if o["name"] == "Iron")
+
+    from app.config import settings
+    monkeypatch.setattr(settings, "block_approval_on_gaps", True)
+    response = client.post(
+        f"/purchase-requests/{draft['id']}/decide",
+        json={"choices": {kettle["key"]: "online:Amazon", iron["key"]: "none"}},
+    )
+    assert response.status_code == 409
+    assert "Iron" in response.text
+    after = client.get("/purchase-requests", params={"property_id": pid}).json()
+    assert not any(p["buy_online"] for p in after)

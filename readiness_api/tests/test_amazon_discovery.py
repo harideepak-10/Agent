@@ -62,3 +62,68 @@ def test_amazon_guard_rejects_unapproved_or_non_online_requests():
     with pytest.raises(HTTPException) as exc:
         _approved_online_request(vendor)
     assert exc.value.status_code == 422
+
+
+def test_catalog_description_generates_fallback_amazon_queries():
+    from app.services.amazon_discovery import _search_queries
+
+    queries = _search_queries("Wooden Dining Chair; solid wood frame; natural finish")
+    assert len(queries) == 3
+    assert any("solid wood dining chair" in query.lower() for query in queries)
+    assert any("natural finish" in query.lower() for query in queries)
+
+
+def test_discover_collects_results_from_fallback_queries(monkeypatch):
+    from app.services import amazon_discovery
+
+    seen = []
+    def fake_search(query, search_for=None, amazon_domain="amazon.in"):
+        seen.append(query)
+        return [{"asin": f"B0ABCDEF{len(seen):02d}", "url": f"https://www.amazon.in/dp/B0ABCDEF{len(seen):02d}",
+                 "title": "Solid wood dining chair", "snippet": "solid wood dining chair natural finish", "score": 0.9}]
+    monkeypatch.setattr(amazon_discovery, "tavily_search", fake_search)
+    monkeypatch.setattr(amazon_discovery, "structure_with_haiku", lambda name, candidates: [])
+    result = amazon_discovery.discover("Wooden Dining Chair; solid wood frame; natural finish")
+    assert len(seen) == 3
+    assert result["candidate_count"] == 3
+    assert len(result["search_queries"]) == 3
+
+
+def test_prepare_cart_only_uses_lines_assigned_to_amazon(monkeypatch):
+    from types import SimpleNamespace
+    from app.models import PRStatus
+    from app.routers import amazon as amazon_router
+
+    def line(name, store, url, qty=1):
+        return SimpleNamespace(name=name, buy_store=store, buy_url=url, qty=qty)
+
+    pr = SimpleNamespace(
+        property=SimpleNamespace(country="India"),
+        buy_online=True,
+        status=PRStatus.approved,
+        lines=[
+            line("Wooden dining chair", "Amazon", "https://www.amazon.in/dp/B0ABCDEF12", 2),
+            line("Side table", "Flipkart", "https://www.flipkart.com/item", 1),
+        ],
+    )
+    monkeypatch.setattr(amazon_router, "discover", lambda name, search_for=None, amazon_domain="amazon.in": {
+        "products": [{"asin": "B0ABCDEF12", "url": "https://www.amazon.in/dp/B0ABCDEF12",
+                      "title": name, "price": 1000, "confidence": 0.9, "match_reason": "match"}]
+    })
+    monkeypatch.setattr(amazon_router, "build_cart_url", lambda items, amazon_domain="amazon.in": f"https://www.{amazon_domain}/gp/aws/cart/add.html?x=1")
+
+    result = amazon_router.prepare_amazon_cart(pr)
+    assert [x["item_name"] for x in result["selected_items"]] == ["Wooden dining chair"]
+    assert result["selected_items"][0]["quantity"] == 2
+    assert result["manual_items"][0]["item_name"] == "Side table"
+    assert result["cart_url"].startswith("https://www.amazon.in/")
+
+
+def test_amazon_cart_url_uses_the_requested_country_domain():
+    from app.services.amazon_discovery import _amazon_url, build_cart_url
+
+    asin, url = _amazon_url("https://www.amazon.ca/dp/B0ABC12345", "amazon.ca")
+    assert asin == "B0ABC12345"
+    assert url == "https://www.amazon.ca/dp/B0ABC12345"
+    cart = build_cart_url([{"asin": "B0ABC12345", "quantity": 1}], "amazon.ca")
+    assert cart.startswith("https://www.amazon.ca/gp/aws/cart/add.html?")

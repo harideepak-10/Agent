@@ -1475,6 +1475,20 @@ def _decide_plan(
             "This buying plan has already been decided"
         )
 
+    # Validate the full plan against the property's checklist before any
+    # supplier requests are confirmed or an online request is created.
+    try:
+        from .order_doc import blocking_reason, check_plan
+        blocked = blocking_reason(check_plan(db, pr))
+    except Exception as exc:
+        log.exception("gap check failed for buying plan %s", pr.number)
+        raise ProcurementError(
+            "The buying plan could not be checked against the property checklist. "
+            "No supplier or marketplace selection was confirmed; please retry."
+        ) from exc
+    if blocked:
+        raise ProcurementError(blocked)
+
     total = max(
         [member.estimate_total or 0 for member in vendor_members]
         + [pr.estimate_total or 0]
@@ -1524,6 +1538,16 @@ def _decide_plan(
             )
 
         selected[key] = choice
+
+    deferred_items = [opts[key]["name"] for key, choice in selected.items() if choice == "none"]
+    if settings.block_approval_on_gaps and deferred_items:
+        names = ", ".join(deferred_items[:5])
+        more = len(deferred_items) - 5
+        raise ProcurementError(
+            f"{len(deferred_items)} checklist item(s) would remain without an order: {names}"
+            + (f" and {more} more" if more > 0 else "")
+            + ". Choose a supplier or marketplace, or mark the items not needed for this property."
+        )
 
     record(
         pr,
@@ -1716,6 +1740,11 @@ def _decide_plan(
             online_wins,
             by,
         )
+
+    # Refresh the saved checklist report after applying the selections. The
+    # blocking decision was made before side effects above; this pass records
+    # any remaining gaps when the setting permits deferring items.
+    _check_gaps(db, [pr])
 
     return pr
 

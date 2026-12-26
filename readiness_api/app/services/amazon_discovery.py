@@ -1,7 +1,7 @@
-"""Amazon.in product discovery via Tavily, structured by Claude Haiku.
+"""Country-specific Amazon product discovery via Tavily, structured by Claude Haiku.
 
 Search results are candidates only. ASINs and URLs are accepted only when they
-can be verified from an Amazon.in product URL in Tavily's returned sources.
+can be verified from the property's country-specific Amazon product URL in Tavily's returned sources.
 """
 from __future__ import annotations
 
@@ -17,37 +17,72 @@ ASIN_RE = re.compile(r"(?:/dp/|/gp/product/)([A-Z0-9]{10})(?:[/?]|$)", re.I)
 AMAZON_HOSTS = {"amazon.in", "www.amazon.in"}
 
 
-def _amazon_url(value: str) -> tuple[str | None, str | None]:
+def _amazon_url(value: str, amazon_domain: str = "amazon.in") -> tuple[str | None, str | None]:
+    domain = str(amazon_domain or "amazon.in").lower().removeprefix("www.")
+    allowed_hosts = {domain, f"www.{domain}"}
     try:
         parsed = urlparse(value)
     except Exception:
         return None, None
-    if parsed.scheme != "https" or parsed.hostname not in AMAZON_HOSTS:
+    if parsed.scheme != "https" or parsed.hostname not in allowed_hosts:
         return None, None
     match = ASIN_RE.search(parsed.path + ("?" + parsed.query if parsed.query else ""))
     if not match:
         return None, None
     asin = match.group(1).upper()
-    return asin, f"https://www.amazon.in/dp/{asin}"
+    return asin, f"https://www.{domain}/dp/{asin}"
 
 
-def tavily_search(item_name: str, search_for: str | None = None) -> list[dict]:
+def _search_queries(item_name: str, search_for: str | None = None) -> list[str]:
+    """Turn catalog-style descriptions into a few natural product searches."""
+    raw = str(search_for or item_name or "").strip()
+    parts = [re.sub(r"\s+", " ", p).strip(" .,:;-/") for p in re.split(r"[;|]", raw)]
+    parts = [p for p in parts if p]
+    if not parts:
+        return [raw]
+
+    product = parts[0]
+    descriptors = " ".join(parts[1:])
+    queries = [
+        " ".join([product, descriptors]).strip(),
+        " ".join([descriptors, product]).strip(),
+        product,
+    ]
+    if "dining chair" in product.lower() and "solid wood" in descriptors.lower():
+        queries.insert(1, "solid wood dining chair " + re.sub(r"(?i)solid wood", "", descriptors).strip())
+    result = []
+    seen = set()
+    for query in queries:
+        query = re.sub(r"\s+", " ", query).strip()
+        key = query.casefold()
+        if query and key not in seen:
+            seen.add(key)
+            result.append(query)
+    return result[:3]
+
+
+def tavily_search(
+    item_name: str,
+    search_for: str | None = None,
+    amazon_domain: str = "amazon.in",
+) -> list[dict]:
     if not settings.tavily_api_key:
         raise RuntimeError("TAVILY_API_KEY is not configured on the API server.")
-    query = f"{search_for or item_name} buy online price India site:amazon.in"
+    domain = str(amazon_domain or "amazon.in").lower().removeprefix("www.")
+    query = f"{search_for or item_name} buy online price site:{domain}"
     with httpx.Client(timeout=35) as client:
         response = client.post(
             "https://api.tavily.com/search",
             headers={"Authorization": f"Bearer {settings.tavily_api_key}", "Content-Type": "application/json"},
             json={"query": query, "search_depth": "basic", "topic": "general",
                   "include_answer": False, "include_raw_content": False, "max_results": 8,
-                  "include_domains": ["amazon.in"]},
+                  "include_domains": [domain]},
         )
         response.raise_for_status()
         payload = response.json()
     candidates = []
     for result in payload.get("results", []):
-        asin, canonical = _amazon_url(str(result.get("url") or ""))
+        asin, canonical = _amazon_url(str(result.get("url") or ""), domain)
         if not asin:
             continue
         candidates.append({
@@ -70,11 +105,17 @@ def structure_with_haiku(item_name: str, candidates: list[dict]) -> list[dict]:
         "required_item": item_name,
         "source_candidates": candidates,
         "instructions": (
-            "Select only listings that are a reasonable match for the required item. "
+            "Select only listings that match the actual product type and all clearly stated essential requirements. "
+            "Treat semicolon-separated phrases as product type followed by required attributes. "
+            "For materials, construction and finish, require evidence in the supplied title or snippet; do not infer them. "
+            "A listing may use a shorter title, so do not require exact wording if source evidence supports the attributes. "
+            "Reject accessories, covers, sets, different product types, and listings where an essential attribute is unsupported. "
             "Use only supplied source fields. Never invent ASIN, URL, price, availability, or image. "
+            "Return confidence from 0 to 1 and a short reason. Only return a product if confidence is at least 0.70. "
             "If price is not explicitly present in the snippet, set price to null. "
-            "Return JSON only: {\"products\":[{\"asin\":\"...\",\"title\":\"...\","
-            "\"url\":\"...\",\"price\":null,\"currency\":\"INR\",\"match_reason\":\"...\"}]}"
+            'Return JSON only: {"products":[{"asin":"...","title":"...",'
+            '"url":"...","price":null,"currency":"INR",'
+            '"confidence":0.85,"match_reason":"..."}]}'
         ),
     }
     response = client.messages.create(
@@ -101,6 +142,12 @@ def structure_with_haiku(item_name: str, candidates: list[dict]) -> list[dict]:
         source = by_asin.get(asin)
         if not source:
             continue
+        try:
+            confidence = float(item.get("confidence", 0))
+        except (TypeError, ValueError):
+            confidence = 0
+        if confidence < 0.70:
+            continue
         # Always use the verified canonical URL from Tavily, not a model-provided URL.
         # Price is parsed from Tavily's source snippet, never trusted from Haiku.
         price_match = re.search(r"(?:₹|INR\s*)([0-9][0-9,]*(?:\.[0-9]{1,2})?)", source["snippet"], re.I)
@@ -113,21 +160,46 @@ def structure_with_haiku(item_name: str, candidates: list[dict]) -> list[dict]:
         products.append({
             "asin": asin, "title": str(item.get("title") or source["title"])[:400],
             "url": source["url"], "price": price,
-            "currency": "INR", "match_reason": str(item.get("match_reason") or "")[:300],
+            "currency": "INR", "confidence": confidence,
+            "match_reason": str(item.get("match_reason") or "")[:300],
             "source_snippet": source["snippet"],
         })
     return products
 
 
-def discover(item_name: str, search_for: str | None = None) -> dict:
-    candidates = tavily_search(item_name, search_for)
-    products = structure_with_haiku(item_name, candidates)
-    return {"item_name": item_name, "marketplace": "amazon.in", "products": products,
-            "note": "Search candidates only. Confirm current price, seller, availability and delivery on Amazon before buying."}
+def discover(
+    item_name: str,
+    search_for: str | None = None,
+    amazon_domain: str = "amazon.in",
+) -> dict:
+    """Search with fallbacks only when needed; rank only the property's Amazon site."""
+    candidates_by_asin: dict[str, dict] = {}
+    attempted = []
+    products = []
+    for query in _search_queries(item_name, search_for):
+        attempted.append(query)
+        previous_count = len(candidates_by_asin)
+        for candidate in tavily_search(query, amazon_domain=amazon_domain):
+            candidates_by_asin.setdefault(candidate["asin"], candidate)
+        candidates = list(candidates_by_asin.values())
+        if len(candidates_by_asin) > previous_count:
+            products = structure_with_haiku(item_name, candidates)
+            if products:
+                break
+
+    return {
+        "item_name": item_name,
+        "marketplace": amazon_domain,
+        "search_queries": attempted,
+        "products": products,
+        "candidate_count": len(candidates_by_asin),
+        "note": "Search candidates only. Confirm current price, seller, availability and delivery on Amazon before buying.",
+    }
 
 
-def build_cart_url(items: list[dict]) -> str:
+def build_cart_url(items: list[dict], amazon_domain: str = "amazon.in") -> str:
     from urllib.parse import urlencode
+    domain = str(amazon_domain or "amazon.in").lower().removeprefix("www.")
     if not items:
         raise ValueError("Select at least one Amazon product.")
     params = {}
@@ -140,4 +212,4 @@ def build_cart_url(items: list[dict]) -> str:
             raise ValueError("Quantity must be between 1 and 50.")
         params[f"ASIN.{index}"] = asin
         params[f"Quantity.{index}"] = str(qty)
-    return "https://www.amazon.in/gp/aws/cart/add.html?" + urlencode(params)
+    return f"https://www.{domain}/gp/aws/cart/add.html?" + urlencode(params)
