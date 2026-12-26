@@ -718,26 +718,42 @@ function AmazonShopping({ requestId, rows }) {
 
   const toggle = (row, product, checked) => {
     const key = row.name;
+    if (checked && !selected[key] && Object.keys(selected).length >= 30) {
+      setError("Amazon cart handoff supports up to 30 selected products at a time.");
+      return;
+    }
     setSelected((old) => {
       const next = { ...old };
       if (checked) next[key] = { item_name: row.name, asin: product.asin, product_url: product.url, quantity: Math.max(1, Math.round(row.qty || 1)) };
       else delete next[key];
       return next;
     });
+    setError("");
+    setCartUrl("");
   };
 
-  const makeCart = async () => {
-    setBusy("cart"); setError("");
+  const openCart = async (action) => {
+    const items = Object.values(selected);
+    if (!items.length) { setError("Select at least one Amazon product first."); return; }
+    // Pre-open synchronously from the click so popup blockers do not block the
+    // eventual Amazon URL after the API request completes.
+    const popup = window.open("about:blank", "_blank");
+    setBusy(action); setError("");
     try {
-      const data = await post(`/purchase-requests/${requestId}/amazon/cart-link`, { items: Object.values(selected) });
+      const data = await post(`/purchase-requests/${requestId}/amazon/cart-link`, { items });
       setCartUrl(data.cart_url);
-    } catch (e) { setError(e.message || "Couldn't create Amazon cart link"); }
-    finally { setBusy(""); }
+      if (popup) popup.location.href = data.cart_url;
+      else window.location.assign(data.cart_url);
+    } catch (e) {
+      if (popup) popup.close();
+      setError(e.message || "Couldn't create Amazon cart link");
+    } finally { setBusy(""); }
   };
 
+  const selectedCount = Object.keys(selected).length;
   return (
     <section className="panel" style={{ marginTop: 16 }}>
-      <div className="pr-head"><div><h3>Amazon.in product search</h3><p className="muted">Tavily finds live Amazon listings; Claude Haiku matches them to the approved items. Review every product on Amazon before buying.</p></div></div>
+      <div className="pr-head"><div><h3>Amazon.in product search</h3><p className="muted">Tavily finds live Amazon listings; Claude Haiku matches them to approved items. Select the matching product for each item, then add the selected list to one Amazon cart.</p></div></div>
       {rows.map((row) => (
         <div key={row.name} style={{ borderTop: "1px solid var(--line, #ddd)", padding: "12px 0" }}>
           <div className="pr-actions" style={{ justifyContent: "space-between" }}>
@@ -754,8 +770,11 @@ function AmazonShopping({ requestId, rows }) {
         </div>
       ))}
       {error && <p className="error" role="alert">{error}</p>}
-      <div className="pr-actions"><button className="btn primary sm" disabled={!Object.keys(selected).length || !!busy} onClick={makeCart}>{busy === "cart" ? "Preparing…" : `Create Amazon cart link (${Object.keys(selected).length})`}</button></div>
-      {cartUrl && <p className="muted">The cart link is ready. Open it to let Amazon attempt the add; the link does not confirm that products were added. <a href={cartUrl} target="_blank" rel="noreferrer">Open cart link again</a> and verify the cart manually.</p>}
+      <div className="pr-actions">
+        <button className="btn primary sm" disabled={!selectedCount || !!busy} onClick={() => openCart("add")}>{busy === "add" ? "Preparing cart…" : `Add All to Cart (${selectedCount})`}</button>
+        <button className="btn ghost sm" disabled={!selectedCount || !!busy} onClick={() => openCart("purchase")}>{busy === "purchase" ? "Opening Amazon…" : `Purchase All (${selectedCount})`}</button>
+      </div>
+      {cartUrl && <p className="muted">Amazon cart opened. Check that every selected item and quantity is correct, review current prices and delivery details, then complete checkout on Amazon. This app does not place the order or process payment. <a href={cartUrl} target="_blank" rel="noreferrer">Open cart again</a>.</p>}
     </section>
   );
 }

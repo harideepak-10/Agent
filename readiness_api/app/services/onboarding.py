@@ -198,7 +198,21 @@ def backfill(db: Session) -> int:
 def sync_all(db: Session) -> int:
     """Run the sync for every property whose checklist is still open. Returns how many steps changed."""
     n = 0
-    for prop in db.scalars(select(Property).join(OnboardingStep).where(OnboardingStep.status.notin_(FINISHED)).distinct()):
+    # DISTINCT over the full Property ORM row makes PostgreSQL compare every
+    # column, including JSON columns which have no equality operator. Select
+    # only the integer foreign key, then load each property separately.
+    property_ids = db.scalars(
+        select(OnboardingStep.property_id)
+        .where(OnboardingStep.status.notin_(FINISHED))
+        .distinct()
+    ).all()
+    if not property_ids:
+        return 0
+
+    properties = db.scalars(
+        select(Property).where(Property.id.in_(property_ids)).order_by(Property.id)
+    ).all()
+    for prop in properties:
         n += len(sync_property(db, prop))
     return n
 

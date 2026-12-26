@@ -15,18 +15,55 @@ class LLMClient(Protocol):
 
 
 def _parse_json(text: str) -> dict:
-    text = text.strip()
-    # strip ```json fences if the model added them
-    fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
-    if fence:
-        text = fence.group(1).strip()
+    """Parse a JSON object, tolerating surrounding markdown/prose safely."""
+    raw = (text or "").strip()
+    fence = re.search(r"```(?:json)?\s*(.*?)```", raw, re.S | re.I)
+    candidate = fence.group(1).strip() if fence else raw
+
     try:
-        return json.loads(text)
+        value = json.loads(candidate)
     except json.JSONDecodeError:
-        start, end = text.find("{"), text.rfind("}")
-        if start != -1 and end > start:
-            return json.loads(text[start : end + 1])
-        raise
+        # Find the first complete top-level JSON object while respecting
+        # quoted strings, escaped quotes and braces embedded in string values.
+        start = candidate.find("{")
+        if start < 0:
+            raise ValueError("AI response did not contain a JSON object.")
+        depth = 0
+        in_string = False
+        escaped = False
+        end = None
+        for index in range(start, len(candidate)):
+            char = candidate[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    end = index + 1
+                    break
+        if end is None:
+            raise ValueError("AI response contained incomplete JSON. Try a smaller or clearer file.")
+        try:
+            value = json.loads(candidate[start:end])
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"AI returned invalid JSON near character {exc.pos}. "
+                "Please retry the upload or split the document into smaller files."
+            ) from exc
+
+    if not isinstance(value, dict):
+        raise ValueError("AI response must be a JSON object.")
+    return value
 
 
 Image = tuple[str, bytes, str]     # (media type, bytes, label shown just before the photo)
@@ -52,10 +89,12 @@ class AnthropicClient:
             content.append({"type": "text", "text": user})
         resp = self._client.messages.create(
             model=self._model,
-            max_tokens=2000,
+            max_tokens=8192,
             system=system,
             messages=[{"role": "user", "content": content}],
         )
+        if getattr(resp, "stop_reason", None) == "max_tokens":
+            raise ValueError("AI response was truncated because the output was too large. Split the attachment into smaller files and retry.")
         return "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
 
     def complete_json(self, system: str, user: str, images: Optional[list[Image]] = None) -> dict:

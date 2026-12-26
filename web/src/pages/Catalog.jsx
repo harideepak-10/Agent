@@ -39,9 +39,9 @@ export default function Catalog() {
   const [q, setQ] = useState("");
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [attachment, setAttachment] = useState(null);
+  const [attachments, setAttachments] = useState([]);
   const [products, setProducts] = useState([]);
-  const [attachmentName, setAttachmentName] = useState("");
+  const [attachmentNames, setAttachmentNames] = useState([]);
 
   const groups = useMemo(() => {
     const t = q.trim().toLowerCase();
@@ -71,44 +71,44 @@ export default function Catalog() {
     );
   };
 
-  const extractAttachment = async (file) => {
-    if (!file) return;
-
-    const allowed = /\.(csv|xlsx|docx|pdf|jpg|jpeg|png)$/i;
-
-    if (!allowed.test(file.name)) {
-      toast("Upload CSV, XLSX, DOCX, PDF, JPG or PNG.", "error");
+  const extractAttachments = async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    if (files.length > 10) {
+      toast("Upload no more than 10 files at once.", "error");
       return;
     }
-
-    if (file.size > 15 * 1024 * 1024) {
-      toast("Maximum attachment size is 15 MB.", "error");
+    const allowed = /\.(csv|xlsx|docx|pdf|jpg|jpeg|png)$/i;
+    const invalid = files.find((file) => !allowed.test(file.name));
+    if (invalid) {
+      toast(`Unsupported file: ${invalid.name}. Upload CSV, XLSX, DOCX, PDF, JPG or PNG.`, "error");
+      return;
+    }
+    const tooLarge = files.find((file) => file.size > 15 * 1024 * 1024);
+    if (tooLarge) {
+      toast(`${tooLarge.name} exceeds the 15 MB per-file limit.`, "error");
+      return;
+    }
+    if (files.reduce((sum, file) => sum + file.size, 0) > 50 * 1024 * 1024) {
+      toast("Combined upload size cannot exceed 50 MB.", "error");
       return;
     }
 
     setUploading(true);
-    setAttachment(null);
+    setAttachments([]);
+    setAttachmentNames([]);
     setProducts([]);
-
     try {
       const body = new FormData();
-      body.append("file", file);
-
+      files.forEach((file) => body.append("files", file));
       const result = await upload("/catalog/attachments/extract", body);
-
-      setAttachment(result.attachment_key);
-      setAttachmentName(result.filename || file.name);
-
-      setProducts(
-        (result.products || []).map((product) => ({
-          ...product,
-          selected: initialSelection(product),
-        }))
-      );
-
-      toast(
-        `Extracted ${result.total_products || 0} product(s). Review them before saving.`
-      );
+      setAttachments(result.attachment_keys || [result.attachment_key]);
+      setAttachmentNames(result.filenames || files.map((file) => file.name));
+      setProducts((result.products || []).map((product) => ({
+        ...product,
+        selected: initialSelection(product),
+      })));
+      toast(`Extracted ${result.total_products || 0} product(s) from ${result.total_files || files.length} file(s). Review before saving.`);
     } catch (err) {
       toast(err.message || "Attachment extraction failed.", "error");
     } finally {
@@ -117,7 +117,7 @@ export default function Catalog() {
   };
 
   const confirmProducts = async () => {
-    if (!attachment) {
+    if (!attachments.length) {
       toast("Upload an attachment first.", "error");
       return;
     }
@@ -150,7 +150,7 @@ export default function Catalog() {
 
     try {
       const result = await post("/catalog/attachments/confirm", {
-        attachment_key: attachment,
+        attachment_keys: attachments,
         products: selected.map((p) => ({
           ...p,
           selected: true,
@@ -161,8 +161,8 @@ export default function Catalog() {
         `Saved ${result.saved_count} product(s). Skipped ${result.skipped_count} product(s).`
       );
 
-      setAttachment(null);
-      setAttachmentName("");
+      setAttachments([]);
+      setAttachmentNames([]);
       setProducts([]);
       reload();
     } catch (err) {
@@ -173,8 +173,8 @@ export default function Catalog() {
   };
 
   const clearReview = () => {
-    setAttachment(null);
-    setAttachmentName("");
+    setAttachments([]);
+    setAttachmentNames([]);
     setProducts([]);
   };
 
@@ -365,9 +365,9 @@ export default function Catalog() {
             type="file"
             accept=".csv,.xlsx,.docx,.pdf,.jpg,.jpeg,.png"
             disabled={uploading || saving}
+            multiple
             onChange={(e) => {
-              const file = e.target.files?.[0];
-              extractAttachment(file);
+              extractAttachments(e.target.files);
               e.target.value = "";
             }}
           />
@@ -377,14 +377,14 @@ export default function Catalog() {
           <p className="muted">Extracting product details. Please wait…</p>
         )}
 
-        {attachment && (
+        {attachments.length > 0 && (
           <p className="muted">
-            Original attachment stored: <strong>{attachmentName}</strong>
+            Original attachments stored: <strong>{attachmentNames.join(", ")}</strong>
           </p>
         )}
       </section>
 
-      {attachment && (
+      {attachments.length > 0 && (
         <section className="card" style={{ padding: 20, marginBottom: 20 }}>
           <div className="card-head">
             <div>
@@ -410,6 +410,7 @@ export default function Catalog() {
                 <tr>
                   <th>Select</th>
                   <th>Product</th>
+                  <th>Source file</th>
                   <th>Category</th>
                   <th>Quantity</th>
                   <th>Unit</th>
@@ -452,6 +453,8 @@ export default function Catalog() {
                         aria-label="Product description"
                       />
                     </td>
+
+                    <td><small className="muted">{p.source_filename || "—"}</small></td>
 
                     <td>
                       <input

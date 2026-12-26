@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import uuid
 
-from fastapi import APIRouter, Body, Depends, HTTPException, UploadFile
+from fastapi import APIRouter, Body, Depends, File, HTTPException, UploadFile
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -22,6 +22,8 @@ router = APIRouter(
 )
 
 MAX_ATTACHMENT_SIZE = 15 * 1024 * 1024
+MAX_BATCH_SIZE = 50 * 1024 * 1024
+MAX_ATTACHMENT_COUNT = 10
 
 ALLOWED_EXTENSIONS = {
     "pdf", "xlsx", "csv", "docx", "jpg", "jpeg", "png"
@@ -175,79 +177,87 @@ def _make_catalog_key(name: str, db: Session) -> str:
 @router.post(
     "/attachments/extract",
     dependencies=[Depends(staff)],
-    summary="Upload a product document and extract catalog items for review",
+    summary="Upload one or more supplier documents and extract catalog items",
 )
 async def extract_catalog_attachment(
-    file: UploadFile,
+    files: list[UploadFile] = File(default=[]),
+    file: UploadFile | None = File(default=None),
     db: Session = Depends(get_db),
 ):
-    filename = file.filename or "attachment"
-    extension = _attachment_extension(filename)
+    # `file` remains accepted for compatibility with older clients.
+    uploads = list(files or [])
+    if file is not None:
+        uploads.append(file)
+    if not uploads:
+        raise HTTPException(400, "Choose at least one attachment.")
+    if len(uploads) > MAX_ATTACHMENT_COUNT:
+        raise HTTPException(400, f"Upload no more than {MAX_ATTACHMENT_COUNT} files at once.")
 
-    if extension not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            400,
-            "Unsupported file format. Upload PDF, XLSX, CSV, DOCX, JPG or PNG.",
-        )
-
+    total_bytes = 0
+    attachment_keys: list[str] = []
+    extracted: list[dict] = []
+    filenames: list[str] = []
     try:
-        data = await file.read(MAX_ATTACHMENT_SIZE + 1)
+        for uploaded in uploads:
+            filename = uploaded.filename or "attachment"
+            extension = _attachment_extension(filename)
+            if extension not in ALLOWED_EXTENSIONS:
+                raise HTTPException(400, f"Unsupported format for {filename}. Upload PDF, XLSX, CSV, DOCX, JPG or PNG.")
+            data = await uploaded.read(MAX_ATTACHMENT_SIZE + 1)
+            if not data:
+                raise HTTPException(400, f"{filename} is empty.")
+            if len(data) > MAX_ATTACHMENT_SIZE:
+                raise HTTPException(413, f"{filename} exceeds the 15 MB per-file limit.")
+            total_bytes += len(data)
+            if total_bytes > MAX_BATCH_SIZE:
+                raise HTTPException(413, "Combined upload size cannot exceed 50 MB.")
 
-        if not data:
-            raise HTTPException(400, "The uploaded file is empty.")
-
-        if len(data) > MAX_ATTACHMENT_SIZE:
-            raise HTTPException(
-                413,
-                "Attachment is too large. Maximum allowed size is 15 MB.",
-            )
-
-        attachment_key = f"catalog-attachments/{uuid.uuid4().hex}"
-
-        stored_file = StoredFile(
-            key=attachment_key,
-            content_type=file.content_type or "application/octet-stream",
-            size=len(data),
-            data=data,
-        )
-
-        # Preserve the original attachment before extraction.
-        db.add(stored_file)
-        db.commit()
-
-        try:
-            # Pass the database session so the extraction service
-            # performs the improved duplicate detection itself.
-            products = extract_products(
-                filename=filename,
+            attachment_key = f"catalog-attachments/{uuid.uuid4().hex}"
+            db.add(StoredFile(
+                key=attachment_key,
+                content_type=uploaded.content_type or "application/octet-stream",
+                size=len(data),
                 data=data,
-                content_type=file.content_type or "application/octet-stream",
-                db=db,
-            )
+            ))
+            db.commit()
+            attachment_keys.append(attachment_key)
+            filenames.append(filename)
 
-        except ValueError as exc:
-            raise HTTPException(422, str(exc))
+            try:
+                rows = extract_products(
+                    filename=filename,
+                    data=data,
+                    content_type=uploaded.content_type or "application/octet-stream",
+                    db=None,
+                )
+            except ValueError as exc:
+                raise HTTPException(422, f"{filename}: {exc}") from exc
+            except RuntimeError as exc:
+                raise HTTPException(503, str(exc)) from exc
+            except Exception as exc:
+                raise HTTPException(422, f"Could not extract {filename}: {exc}") from exc
+            for row in rows:
+                row["source_filename"] = filename
+                extracted.append(row)
 
-        except RuntimeError as exc:
-            raise HTTPException(503, str(exc))
-
-        except Exception as exc:
-            raise HTTPException(
-                422,
-                f"Could not extract products from this attachment: {str(exc)}",
-            )
-
+        # Run duplicate detection once over the combined batch so repeated
+        # products across separate files are caught as well.
+        from ..services.catalog_extract import detect_duplicates
+        products = detect_duplicates(extracted, db)
         return {
-            "message": "Attachment processed successfully.",
-            "attachment_key": attachment_key,
-            "filename": filename,
-            "attachment_url": f"/media/{attachment_key}",
+            "message": "Attachments processed successfully.",
+            "attachment_keys": attachment_keys,
+            "attachment_key": attachment_keys[0],
+            "filenames": filenames,
+            "filename": filenames[0] if len(filenames) == 1 else f"{len(filenames)} files",
+            "attachment_urls": [f"/media/{key}" for key in attachment_keys],
             "total_products": len(products),
+            "total_files": len(filenames),
             "products": products,
         }
-
     finally:
-        await file.close()
+        for uploaded in uploads:
+            await uploaded.close()
 
 
 # ---------------------------------------------------------------------------
@@ -263,17 +273,17 @@ def confirm_catalog_attachment(
     body: dict = Body(...),
     db: Session = Depends(get_db),
 ):
-    attachment_key = body.get("attachment_key")
-    products = body.get("products")
-
-    if not attachment_key or not isinstance(attachment_key, str):
-        raise HTTPException(400, "Attachment key is required.")
-
-    if not attachment_key.startswith("catalog-attachments/"):
+    attachment_keys = body.get("attachment_keys")
+    if attachment_keys is None:
+        legacy_key = body.get("attachment_key")
+        attachment_keys = [legacy_key] if isinstance(legacy_key, str) else []
+    if not isinstance(attachment_keys, list) or not attachment_keys or len(attachment_keys) > MAX_ATTACHMENT_COUNT:
+        raise HTTPException(400, "One or more attachment keys are required.")
+    if any(not isinstance(key, str) or not key.startswith("catalog-attachments/") for key in attachment_keys):
         raise HTTPException(400, "Invalid attachment key.")
-
-    if not db.get(StoredFile, attachment_key):
-        raise HTTPException(404, "Original attachment was not found.")
+    if any(not db.get(StoredFile, key) for key in attachment_keys):
+        raise HTTPException(404, "One or more original attachments were not found.")
+    products = body.get("products")
 
     if not isinstance(products, list) or not products:
         raise HTTPException(400, "No products were submitted.")

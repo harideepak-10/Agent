@@ -8,6 +8,7 @@ import difflib
 import io
 import math
 import re
+import json
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -232,15 +233,20 @@ def _extract_image(filename: str, data: bytes, llm) -> dict:
         else "image/jpeg"
     )
 
-    return llm.complete_json(
-        SYSTEM,
+    prompt = (
         "Extract all visible product rows from this image. "
         "Read tables, quantities and prices carefully. "
-        "Do not guess unreadable values.",
-        images=[
-            (media_type, data, "Uploaded catalog attachment:")
-        ],
+        "Do not guess unreadable values."
     )
+    images = [(media_type, data, "Uploaded catalog attachment:")]
+    try:
+        return llm.complete_json(SYSTEM, prompt, images=images)
+    except (ValueError, json.JSONDecodeError):
+        return llm.complete_json(
+            SYSTEM + "\nOutput must be syntactically valid JSON. Escape all quotes inside strings and do not truncate the products array.",
+            prompt + "\nRetry the extraction. Return one complete JSON object only.",
+            images=images,
+        )
 
 
 def _extract_scanned_pdf(data: bytes) -> dict:
@@ -260,32 +266,30 @@ def _extract_scanned_pdf(data: bytes) -> dict:
         api_key=settings.anthropic_api_key
     )
 
+    document_content = [
+        {
+            "type": "document",
+            "source": {
+                "type": "base64",
+                "media_type": "application/pdf",
+                "data": base64.b64encode(data).decode("utf-8"),
+            },
+        },
+        {
+            "type": "text",
+            "text": (
+                "Extract all product line items from this PDF. "
+                "Include scanned pages where readable. "
+                "Do not invent missing details. Return one complete JSON object."
+            ),
+        },
+    ]
     response = client.messages.create(
         model=settings.anthropic_model,
-        max_tokens=6000,
-        system=SYSTEM + "\nRespond with JSON only.",
+        max_tokens=8192,
+        system=SYSTEM + "\nRespond with valid JSON only.",
         messages=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "document",
-                        "source": {
-                            "type": "base64",
-                            "media_type": "application/pdf",
-                            "data": base64.b64encode(data).decode("utf-8"),
-                        },
-                    },
-                    {
-                        "type": "text",
-                        "text": (
-                            "Extract all product line items from this PDF. "
-                            "Include scanned pages where readable. "
-                            "Do not invent missing details."
-                        ),
-                    },
-                ],
-            }
+            {"role": "user", "content": document_content}
         ],
     )
 
@@ -295,7 +299,25 @@ def _extract_scanned_pdf(data: bytes) -> dict:
         if getattr(block, "type", "") == "text"
     )
 
-    return _parse_json(response_text)
+    if getattr(response, "stop_reason", None) == "max_tokens":
+        raise ValueError("The scanned PDF contains too much information for one extraction. Split it into smaller PDF files and retry.")
+    try:
+        return _parse_json(response_text)
+    except (ValueError, json.JSONDecodeError):
+        retry = client.messages.create(
+            model=settings.anthropic_model,
+            max_tokens=8192,
+            system=SYSTEM + "\nReturn strictly valid, complete JSON only. Escape quotes inside strings.",
+            messages=[
+                {"role": "user", "content": document_content},
+                {"role": "assistant", "content": response_text},
+                {"role": "user", "content": "Retry. Return a complete valid JSON object with the products array. Do not add markdown or prose."},
+            ],
+        )
+        retry_text = "".join(block.text for block in retry.content if getattr(block, "type", "") == "text")
+        if getattr(retry, "stop_reason", None) == "max_tokens":
+            raise ValueError("The scanned PDF extraction was truncated. Split it into smaller PDF files and retry.")
+        return _parse_json(retry_text)
 
 
 def normalized_name(value: str) -> str:
@@ -559,7 +581,13 @@ def extract_products(
                 + text[:MAX_TEXT_CHARS]
             )
 
-            result = llm.complete_json(SYSTEM, prompt)
+            try:
+                result = llm.complete_json(SYSTEM, prompt)
+            except (ValueError, json.JSONDecodeError):
+                result = llm.complete_json(
+                    SYSTEM + "\nReturn strictly valid, complete JSON only. Escape quotation marks inside string values.",
+                    prompt + "\nRetry carefully. Return one complete JSON object with a products array; do not include markdown or prose.",
+                )
 
         elif ext == "pdf":
             result = _extract_scanned_pdf(data)
