@@ -249,6 +249,133 @@ def _extract_image(filename: str, data: bytes, llm) -> dict:
         )
 
 
+def _complete_json_with_retry(llm, prompt: str) -> dict:
+    """Run one bounded extraction request and retry malformed JSON once."""
+    try:
+        return llm.complete_json(SYSTEM, prompt)
+    except (ValueError, json.JSONDecodeError):
+        return llm.complete_json(
+            SYSTEM + "\nReturn strictly valid, complete JSON only. Do not use markdown.",
+            prompt + "\nRetry this section. Return one complete JSON object with a products array. Do not omit rows.",
+        )
+
+
+def _pdf_page_texts(data: bytes) -> list[str]:
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(data))
+    return [(page.extract_text() or "").strip() for page in reader.pages]
+
+
+def _extract_scanned_pdf_page(data: bytes, page_index: int) -> dict:
+    """Send a single scanned page to Anthropic, avoiding whole-document truncation."""
+    if settings.llm_provider.lower() != "anthropic" or not settings.anthropic_api_key:
+        raise ValueError(
+            f"PDF page {page_index + 1} is scanned and has no readable text. "
+            "Scanned-page extraction requires LLM_PROVIDER=anthropic and ANTHROPIC_API_KEY."
+        )
+
+    from pypdf import PdfReader, PdfWriter
+    import anthropic
+
+    reader = PdfReader(io.BytesIO(data))
+    writer = PdfWriter()
+    writer.add_page(reader.pages[page_index])
+    output = io.BytesIO()
+    writer.write(output)
+    page_bytes = output.getvalue()
+
+    client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+    content = [
+        {"type": "document", "source": {
+            "type": "base64", "media_type": "application/pdf",
+            "data": base64.b64encode(page_bytes).decode("utf-8"),
+        }},
+        {"type": "text", "text": (
+            f"Extract every product line from page {page_index + 1}. "
+            "Preserve names, quantities, units and prices. Ignore totals and headings."
+        )},
+    ]
+    response = client.messages.create(
+        model=settings.anthropic_model,
+        max_tokens=4096,
+        system=SYSTEM + "\nReturn valid JSON only.",
+        messages=[{"role": "user", "content": content}],
+    )
+    text = "".join(block.text for block in response.content if getattr(block, "type", "") == "text")
+    if getattr(response, "stop_reason", None) == "max_tokens":
+        raise ValueError(f"Scanned PDF page {page_index + 1} was too large to extract. Please split that page/document.")
+    return _parse_json(text)
+
+
+def _extract_pdf(llm, data: bytes) -> dict:
+    """Extract PDF pages in small independent batches and merge their products."""
+    page_texts = _pdf_page_texts(data)
+    if not page_texts:
+        raise ValueError("The PDF contains no pages.")
+
+    extracted: list[dict] = []
+    text_pages: list[tuple[int, str]] = []
+    for index, page_text in enumerate(page_texts):
+        if page_text:
+            text_pages.append((index, page_text))
+        else:
+            # Flush readable pages before processing a scanned page so page order is retained.
+            if text_pages:
+                extracted.extend(_extract_pdf_text_pages(llm, text_pages))
+                text_pages = []
+            page_result = _extract_scanned_pdf_page(data, index)
+            extracted.extend(_clean_rows(page_result.get("products")))
+
+    if text_pages:
+        extracted.extend(_extract_pdf_text_pages(llm, text_pages))
+
+    return {"products": extracted[:MAX_PRODUCTS]}
+
+
+def _extract_pdf_text_pages(llm, pages: list[tuple[int, str]]) -> list[dict]:
+    """Keep prompts bounded; process no more than two pages / 18k chars per call."""
+    batches: list[list[tuple[int, str]]] = []
+    current: list[tuple[int, str]] = []
+    current_chars = 0
+    for page in pages:
+        page_size = len(page[1])
+        if current and (len(current) >= 2 or current_chars + page_size > 18_000):
+            batches.append(current)
+            current, current_chars = [], 0
+        # Split unusually long single pages to avoid sending a huge prompt.
+        if page_size > 18_000:
+            if current:
+                batches.append(current)
+                current, current_chars = [], 0
+            text = page[1]
+            for offset in range(0, len(text), 16_000):
+                batches.append([(page[0], text[offset:offset + 16_000])])
+            continue
+        current.append(page)
+        current_chars += page_size
+    if current:
+        batches.append(current)
+
+    products: list[dict] = []
+    for batch in batches:
+        content = "\n\n".join(
+            f"--- PDF page {index + 1} ---\n{text}" for index, text in batch
+        )
+        prompt = (
+            "Extract products only from the following PDF page section. "
+            "This is one part of a larger document. Do not infer missing details "
+            "from other pages. Preserve product names, quantities, units, brands, "
+            "supplier/store and unit prices. Ignore totals and summary rows.\n\n"
+            + content
+        )
+        result = _complete_json_with_retry(llm, prompt)
+        products.extend(_clean_rows(result.get("products")))
+        if len(products) >= MAX_PRODUCTS:
+            break
+    return products[:MAX_PRODUCTS]
+
+
 def _extract_scanned_pdf(data: bytes) -> dict:
     if (
         settings.llm_provider.lower() != "anthropic"
@@ -570,33 +697,23 @@ def extract_products(
     if ext in {"jpg", "jpeg", "png"}:
         result = _extract_image(filename, data, llm)
 
+    elif ext == "pdf":
+        result = _extract_pdf(llm, data)
+
     else:
         text = _read_text(filename, data)
-
-        if text.strip():
-            prompt = (
-                "Extract product rows from the following attachment "
-                "content. Preserve product specifications, quantities "
-                "and unit prices. Do not invent missing information.\n\n"
-                + text[:MAX_TEXT_CHARS]
-            )
-
-            try:
-                result = llm.complete_json(SYSTEM, prompt)
-            except (ValueError, json.JSONDecodeError):
-                result = llm.complete_json(
-                    SYSTEM + "\nReturn strictly valid, complete JSON only. Escape quotation marks inside string values.",
-                    prompt + "\nRetry carefully. Return one complete JSON object with a products array; do not include markdown or prose.",
-                )
-
-        elif ext == "pdf":
-            result = _extract_scanned_pdf(data)
-
-        else:
+        if not text.strip():
             raise ValueError(
                 "No readable text was found in this attachment. "
                 "Check the file and try again."
             )
+        prompt = (
+            "Extract product rows from the following attachment content. "
+            "Preserve product specifications, quantities and unit prices. "
+            "Do not invent missing information.\n\n"
+            + text[:MAX_TEXT_CHARS]
+        )
+        result = _complete_json_with_retry(llm, prompt)
 
     rows = result.get("products") if isinstance(result, dict) else None
 

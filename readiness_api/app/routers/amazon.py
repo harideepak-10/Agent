@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..deps import get_pr, anyone, staff
 from ..models import PRStatus, PurchaseRequest, User
-from ..services.procurement import group_members
 from ..services.amazon_discovery import discover, build_cart_url
 
 router = APIRouter(tags=["Amazon purchasing"], dependencies=[Depends(anyone)])
@@ -28,15 +27,19 @@ class CartIn(BaseModel):
     items: list[CartItem] = Field(min_length=1, max_length=30)
 
 
-def _approved_group(db: Session, pr: PurchaseRequest):
-    members = group_members(db, pr)
-    if any(m.status in (PRStatus.pending_approval, PRStatus.rejected, PRStatus.cancelled) for m in members):
-        raise HTTPException(409, "The complete buying plan must be approved before Amazon product discovery or cart handoff.")
-    return members
+def _approved_online_request(pr: PurchaseRequest) -> PurchaseRequest:
+    """Validate the specific online request, not unrelated vendor siblings."""
+    if not pr.buy_online:
+        raise HTTPException(422, "Amazon search and cart handoff are only available for online purchase requests.")
+    if pr.status != PRStatus.approved:
+        raise HTTPException(409, "This online purchase request must be approved before Amazon search or cart handoff.")
+    if not pr.lines:
+        raise HTTPException(409, "This approved online purchase request has no products.")
+    return pr
 
 @router.post("/purchase-requests/{request_id}/amazon/search", dependencies=[Depends(staff)])
 def search_amazon(body: SearchIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
-    _approved_group(db, pr)
+    _approved_online_request(pr)
     try:
         return discover(body.item_name, body.search_for)
     except Exception as exc:
@@ -44,8 +47,8 @@ def search_amazon(body: SearchIn, pr: PurchaseRequest = Depends(get_pr), db: Ses
 
 @router.post("/purchase-requests/{request_id}/amazon/cart-link", dependencies=[Depends(staff)])
 def amazon_cart_link(body: CartIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
-    members = _approved_group(db, pr)
-    allowed_names = {line.name.strip().casefold() for member in members for line in member.lines}
+    _approved_online_request(pr)
+    allowed_names = {line.name.strip().casefold() for line in pr.lines}
     selected = []
     for item in body.items:
         if item.item_name.strip().casefold() not in allowed_names:

@@ -31,3 +31,34 @@ def test_cart_url_rejects_invalid_quantity_and_asin():
         build_cart_url([{"asin": "BAD", "quantity": 1}])
     with pytest.raises(ValueError):
         build_cart_url([{"asin": "B0ABC12345", "quantity": 51}])
+
+
+def test_amazon_guard_ignores_cancelled_vendor_siblings_for_approved_online_request():
+    from types import SimpleNamespace
+    from app.models import PRStatus
+    from app.routers.amazon import _approved_online_request
+
+    online = SimpleNamespace(
+        buy_online=True,
+        status=PRStatus.approved,
+        lines=[SimpleNamespace(name="Electric kettle")],
+    )
+    assert _approved_online_request(online) is online
+
+
+def test_amazon_guard_rejects_unapproved_or_non_online_requests():
+    import pytest
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.models import PRStatus
+    from app.routers.amazon import _approved_online_request
+
+    pending = SimpleNamespace(buy_online=True, status=PRStatus.pending_approval, lines=[object()])
+    with pytest.raises(HTTPException) as exc:
+        _approved_online_request(pending)
+    assert exc.value.status_code == 409
+
+    vendor = SimpleNamespace(buy_online=False, status=PRStatus.approved, lines=[object()])
+    with pytest.raises(HTTPException) as exc:
+        _approved_online_request(vendor)
+    assert exc.value.status_code == 422

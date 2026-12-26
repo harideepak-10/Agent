@@ -247,7 +247,6 @@ class VendorUpdate(BaseModel):
     categories: Optional[list[str]] = None
     cities: Optional[list[str]] = None
     priority: Optional[int] = None
-    active: Optional[bool] = None
     notes: Optional[str] = None
 
 
