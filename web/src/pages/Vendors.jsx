@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { get, patch, post } from "../api";
 import Icon from "../icons";
 import { Field, formToObject, initials, Loading, Modal, useLoad, useModal, useToast } from "../ui";
@@ -9,78 +10,89 @@ const CHANNEL_ICON = { email: "mail", whatsapp: "chat", email_and_whatsapp: "cha
 export default function Vendors() {
   const toast = useToast();
   const [modal, open] = useModal();
+  const [showInactive, setShowInactive] = useState(false);
   const { data, error, reload } = useLoad(async () => {
+    // Keep inactive vendors available only in the separate Inactive view.
     const [list, scores] = await Promise.all([get("/vendors?include_inactive=true"), get("/reports/vendors").catch(() => [])]);
     return list.map((v) => ({ ...v, score: scores.find((s) => s.vendor_id === v.id) }));
   }, []);
 
   const form = (v = {}) => open((close) => (
-    <Modal title={v.id ? `Edit ${v.name}` : "Add a vendor"} ok={v.id ? "Save" : "Add vendor"} wide onClose={close}
+    <Modal title={v.id ? `Edit ${v.name}` : "Add a vendor"} ok={v.id ? "Save changes" : "Add vendor"} wide onClose={close}
       onSubmit={async (fd) => {
         const o = formToObject(fd, { numbers: ["priority"], lists: ["cities"] });
         o.categories = ["*"];
         o.active = fd.get("active") === "on";
         if (v.id) await patch(`/vendors/${v.id}`, o); else await post("/vendors", o);
-        toast(v.id ? "Vendor saved" : "Vendor added"); reload();
+        toast(v.id ? (o.active ? "Vendor updated" : "Vendor deactivated") : "Vendor added");
+        reload();
       }}>
       <div className="grid">
         <Field name="name" label="Shop / supplier name" value={v.name} required />
         <Field name="contact_name" label="Contact person" value={v.contact_name} />
         <Field name="channel" label="Send requests by" value={v.channel || "email"} options={CHANNELS}
           hint="Email requests are sent when the purchase plan is approved. SMTP must be configured on the API server." />
-        <Field name="email" label="Email" type="email" value={v.email}
-          hint="Required when the channel includes Email." />
+        <Field name="email" label="Email" type="email" value={v.email} hint="Required when the channel includes Email." />
         <Field name="whatsapp" label="WhatsApp number" value={v.whatsapp} placeholder="+14165550123" />
         <Field name="priority" label="Priority (1 = first choice)" type="number" min={1} value={v.priority ?? 100} />
-        <label className="field"><span>Active</span><input type="checkbox" name="active" defaultChecked={v.active ?? true} /><small className="muted">Only active vendors are considered for new purchase requests.</small></label>
+        <label className="field vendor-active-field"><span>Vendor status</span><span className="vendor-active-control"><input type="checkbox" name="active" defaultChecked={v.active ?? true} /><span><b>Active vendor</b><small>Only active vendors are considered for new purchase requests.</small></span></span></label>
         <Field name="cities" label="Cities served (comma separated, leave empty for everywhere)" value={(v.cities || []).join(", ")} wide placeholder="Toronto, Mumbai" />
         <Field name="notes" label="Notes" type="textarea" value={v.notes} wide />
       </div>
     </Modal>
   ));
 
+  const activeVendors = (data || []).filter((v) => v.active !== false);
+  const inactiveVendors = (data || []).filter((v) => v.active === false);
+  const visibleVendors = showInactive ? inactiveVendors : activeVendors;
+
   return (
     <>
-      <div className="page-head">
-        <div><p className="eyebrow">Setup</p><h1>Vendors</h1><p className="muted">Shops and suppliers that purchase requests go to. Email requests are sent after the purchase plan is approved, provided SMTP is configured. Every active vendor serving a property's city can be asked to quote, and you pick the best price.</p></div>
+      <div className="page-head vendor-page-head">
+        <div><p className="eyebrow">Setup / Procurement</p><h1>Vendor management</h1><p className="muted">Manage the suppliers who receive purchase requests, compare their responses, and keep your preferred vendors up to date.</p></div>
         <div className="actions"><button className="btn primary" onClick={() => form()}><Icon name="plus" size={16} />Add vendor</button></div>
       </div>
-      {!data ? <Loading error={error} retry={reload} /> : data.length ? (
-        <div className="cards">{data.map((v, i) => (
-          <article key={v.id} className="vcard" style={{ "--i": i }}>
-            <div className="vcard-top">
-              <i className="vlogo">{initials(v.name)}</i>
-              <span><h3>{v.name}</h3><small>{v.contact_name || "No contact person"}</small></span>
+      {!data ? <Loading error={error} retry={reload} /> : (
+        <>
+          <section className="vendor-overview">
+            <div className="vendor-overview-icon"><Icon name="store" size={21} /></div>
+            <div className="vendor-overview-copy"><small>ACTIVE SUPPLIERS</small><strong>{activeVendors.length}</strong><span>Available for new purchase requests</span></div>
+            <div className="vendor-overview-note"><Icon name="check" size={17} /><span>Inactive vendors stay in a separate view and are not considered for new purchase requests.</span></div>
+          </section>
+          <section className="vendor-directory card">
+            <div className="card-head vendor-directory-head">
+              <div><h2>Supplier directory</h2><p className="muted">{showInactive ? "Inactive vendors are kept separate from your active supplier list." : "Your active vendors and their purchasing performance."}</p></div>
+              <div className="vendor-directory-controls"><div className="vendor-view-switch"><button className={!showInactive ? "on" : ""} onClick={() => setShowInactive(false)}>Active <b>{activeVendors.length}</b></button><button className={showInactive ? "on" : ""} onClick={() => setShowInactive(true)}>Inactive <b>{inactiveVendors.length}</b></button></div><span className="vendor-count">{visibleVendors.length} {visibleVendors.length === 1 ? "vendor" : "vendors"}</span></div>
             </div>
-            <div className="vmeta">
-              <span><Icon name={CHANNEL_ICON[v.channel] || "mail"} size={15} /><span>{(CHANNELS.find(([k]) => k === v.channel) || [0, v.channel])[1]}</span></span>
-              {v.email && <span><Icon name="mail" size={15} /><span>{v.email}</span></span>}
-              {v.whatsapp && <span><Icon name="phone" size={15} /><span>{v.whatsapp}</span></span>}
-              <span><Icon name="pin" size={15} /><span>{(v.cities || []).join(", ") || "Everywhere"}</span></span>
-            </div>
-            <Scorecard s={v.score} />
-            <div className="vfoot"><span className="prio">Priority<b>{v.priority}</b></span><span className={`status ${v.active ? "good" : "muted"}`}>{v.active ? "Active" : "Inactive"}</span>
-              <button className="btn ghost sm" onClick={() => form(v)}><Icon name="edit" size={14} />Edit</button></div>
-          </article>))}
-        </div>
-      ) : (
-        <div className="empty-state"><Icon name="store" size={34} /><h2>No vendors yet</h2>
-          <p className="muted">Purchase requests need at least one vendor.</p><button className="btn primary" onClick={() => form()}>Add a vendor</button></div>
+            {visibleVendors.length ? (
+              <div className="table-wrap">
+                <table className="vendor-table">
+                  <thead><tr><th>Vendor</th><th>Contact details</th><th>Request channel</th><th>Service area</th><th>Performance</th><th>Priority</th><th></th></tr></thead>
+                  <tbody>{visibleVendors.map((v) => (
+                    <tr key={v.id}>
+                      <td><div className="vendor-name-cell"><i className="vlogo">{initials(v.name)}</i><span><strong>{v.name}</strong><small><i className={`vendor-live-dot ${v.active === false ? "off" : ""}`} />{v.active === false ? "Inactive" : "Active"}</small></span></div></td>
+                      <td><div className="vendor-contact-cell">{v.contact_name && <span>{v.contact_name}</span>}{v.email && <small><Icon name="mail" size={13} />{v.email}</small>}{v.whatsapp && <small><Icon name="phone" size={13} />{v.whatsapp}</small>}{!v.contact_name && !v.email && !v.whatsapp && <small className="muted">No contact details</small>}</div></td>
+                      <td><span className="vendor-channel"><Icon name={CHANNEL_ICON[v.channel] || "mail"} size={15} />{(CHANNELS.find(([k]) => k === v.channel) || [0, v.channel || "Email"])[1]}</span></td>
+                      <td><span className="vendor-area">{(v.cities || []).join(", ") || "All locations"}</span></td>
+                      <td><VendorPerformance s={v.score} /></td>
+                      <td><span className="vendor-priority">#{v.priority ?? 100}</span></td>
+                      <td><button className="btn ghost sm vendor-edit" onClick={() => form(v)}><Icon name="edit" size={14} />Edit</button></td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="vendor-empty"><span><Icon name="store" size={25} /></span>{showInactive ? <><h3>No inactive vendors</h3><p className="muted">All your vendors are currently active.</p></> : <><h3>No active vendors</h3><p className="muted">Add a vendor to make them available for new purchase requests.</p><button className="btn primary" onClick={() => form()}><Icon name="plus" size={15} />Add your first vendor</button></>}</div>
+            )}
+          </section>
+        </>
       )}
       {modal}
     </>
   );
 }
 
-/** How the vendor has done so far, from the requests sent to them. */
-function Scorecard({ s }) {
-  if (!s || !s.asked) return <p className="score none">No requests sent yet.</p>;
-  return (
-    <dl className="score">
-      <div><dt>Replied</dt><dd>{s.replied} of {s.asked}</dd></div>
-      <div><dt>Reply time</dt><dd>{hours(s.median_reply_hours)}</dd></div>
-      <div><dt>Orders won</dt><dd>{s.won}</dd></div>
-      <div><dt>Prices</dt><dd><VsCatalog x={s.vs_catalog} /></dd></div>
-    </dl>
-  );
+function VendorPerformance({ s }) {
+  if (!s || !s.asked) return <span className="vendor-no-performance">No requests yet</span>;
+  return <span className="vendor-performance"><b>{s.replied}/{s.asked}</b><small>Replies · {s.won} won</small><small>{hours(s.median_reply_hours)} avg. reply</small><small>Price <VsCatalog x={s.vs_catalog} /></small></span>;
 }
