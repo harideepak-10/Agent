@@ -253,7 +253,7 @@ export default function Comparison({ prs, onChange }) {
         </div>
       )}
 
-      {!pending.length && <AmazonShopping requestId={first.id} rows={plan.rows} />}
+      {!pending.length && <AmazonShopping requestId={onlinePr?.id || first.id} rows={plan.rows} />}
 
       {vendorPrs
         .filter((p) =>
@@ -451,13 +451,37 @@ function Decide({ plan, first, onDone, reload }) {
           "The selected vendors will receive their orders. Items selected from online marketplaces will be added to your Buy online list."
         }
         onSubmit={async () => {
-          await post(`/purchase-requests/${first.id}/decide`, {
-            choices: Object.fromEntries(
-              plan.offers.map((o) => [o.key, pickOf(o)])
-            ),
-          });
-          toast("Plan confirmed");
-          onDone();
+          // Open a blank tab during the user's click so browser popup blockers
+          // do not block the Amazon cart after the asynchronous AI workflow.
+          const amazonTab = window.open("about:blank", "_blank");
+          try {
+            await post(`/purchase-requests/${first.id}/decide`, {
+              choices: Object.fromEntries(
+                plan.offers.map((o) => [o.key, pickOf(o)])
+              ),
+            });
+            const refreshedPlan = await get(`/purchase-requests/${first.id}/plan`);
+            const members = await Promise.all(
+              refreshedPlan.vendors.map((v) => get(`/purchase-requests/${v.request_id}`))
+            );
+            const onlineRequest = members.find((member) => member.buy_online && member.status === "approved");
+            if (onlineRequest) {
+              toast("Selections confirmed. AI is checking Amazon products…");
+              const cart = await post(`/purchase-requests/${onlineRequest.id}/amazon/prepare-cart`, {});
+              if (amazonTab) amazonTab.location.href = cart.cart_url;
+              else window.location.assign(cart.cart_url);
+              toast("Verified products added to your Amazon cart link.");
+            } else if (amazonTab) {
+              amazonTab.close();
+            }
+            toast("Plan confirmed");
+            onDone();
+          } catch (error) {
+            if (amazonTab) {
+              amazonTab.close();
+            }
+            throw error;
+          }
         }}
       >
         <div className="approve-lines">

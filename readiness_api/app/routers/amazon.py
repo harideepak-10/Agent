@@ -66,3 +66,42 @@ def amazon_cart_link(body: CartIn, pr: PurchaseRequest = Depends(get_pr), db: Se
     return {"status": "LINK_READY", "marketplace": "amazon.in", "cart_url": url,
             "selected_items": [{"item_name": i.item_name, "asin": i.asin.upper(), "quantity": i.quantity} for i in body.items],
             "message": "Amazon will attempt to add these products. Review the cart manually; this does not confirm that items were added or purchased."}
+
+
+@router.post("/purchase-requests/{request_id}/amazon/prepare-cart", dependencies=[Depends(staff)])
+def prepare_amazon_cart(pr: PurchaseRequest = Depends(get_pr)):
+    """Automatically discover one verified candidate per approved online line and prepare one cart handoff."""
+    _approved_online_request(pr)
+    selected = []
+    unresolved = []
+    for line in pr.lines:
+        result = discover(line.name)
+        products = result.get("products") or []
+        if not products:
+            unresolved.append(line.name)
+            continue
+        # Haiku returns only candidates grounded in Tavily's verified Amazon.in URLs.
+        product = products[0]
+        selected.append({
+            "item_name": line.name,
+            "asin": product["asin"],
+            "product_url": product["url"],
+            "quantity": max(1, int(round(line.qty or 1))),
+            "title": product.get("title"),
+            "price": product.get("price"),
+            "match_reason": product.get("match_reason"),
+        })
+    if unresolved:
+        raise HTTPException(
+            422,
+            "No verified Amazon match was found for: " + ", ".join(unresolved)
+            + ". No cart was generated; review these products manually.",
+        )
+    url = build_cart_url([{"asin": item["asin"], "quantity": item["quantity"]} for item in selected])
+    return {
+        "status": "LINK_READY",
+        "marketplace": "amazon.in",
+        "cart_url": url,
+        "selected_items": selected,
+        "message": "Product matches were selected automatically. Review the Amazon cart, seller, current prices and quantities before checkout.",
+    }
