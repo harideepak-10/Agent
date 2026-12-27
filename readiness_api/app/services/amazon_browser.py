@@ -114,8 +114,8 @@ def _on_amazon(page, domain: str) -> bool:
     return url.scheme == "https" and url.hostname in (domain, f"www.{domain}")
 
 
-def _safe_auth_url(url: str, domain: str, allowed_paths: tuple[str, ...]) -> bool:
-    """Never send credentials to a different host, HTTP, or non-login path."""
+def _safe_amazon_origin(url: str, domain: str) -> bool:
+    """Never send credentials to a different host or insecure origin."""
     try:
         parsed = urlparse(url)
         return (
@@ -123,10 +123,22 @@ def _safe_auth_url(url: str, domain: str, allowed_paths: tuple[str, ...]) -> boo
             and parsed.hostname in (domain, f"www.{domain}")
             and parsed.port in (None, 443)
             and not parsed.username and not parsed.password
-            and parsed.path.rstrip("/") in allowed_paths
         )
     except ValueError:
         return False
+
+
+def _safe_auth_url(url: str, domain: str, allowed_paths: tuple[str, ...]) -> bool:
+    return _safe_amazon_origin(url, domain) and urlparse(url).path.rstrip("/") in allowed_paths
+
+
+def _normal_auth_page(url: str, domain: str) -> bool:
+    if not _safe_amazon_origin(url, domain):
+        return False
+    path = urlparse(url).path.lower()
+    return path.startswith(("/ap/", "/ax/")) and not any(
+        part in path for part in ("register", "forgot", "reset", "captcha", "challenge", "verify", "/cvf", "/mfa", "/approval")
+    )
 
 
 def _safe_signin_url(url: str, domain: str) -> bool:
@@ -191,7 +203,11 @@ async def _open_signin(page, domain: str) -> None:
 
 async def _safe_login_control(page, control, domain: str, *, identifier_step=False) -> bool:
     """Check the actual form destination and method before filling or submitting."""
-    if not _safe_signin_url(page.url or "", domain):
+    # The currently rendered password page may be on another first-party
+    # auth route. The actual POST destination and the normal form's purpose,
+    # not just the page's URL, are the credential-safety checks.
+    if not _normal_auth_page(page.url or "", domain):
+        logger.info("Amazon normal login form: current page is not a recognized first-party authentication page.")
         return False
     # Use browser-resolved DOM properties, including submit-button overrides.
     form = await control.evaluate("""el => {
@@ -199,22 +215,35 @@ async def _safe_login_control(page, control, domain: str, *, identifier_step=Fal
         if (!f) return null;
         return {
             action: el.hasAttribute('formaction') ? el.formAction : f.action,
-            method: el.hasAttribute('formmethod') ? el.formMethod : f.method
+            method: el.hasAttribute('formmethod') ? el.formMethod : f.method,
+            normalPasswordForm: Array.from(f.querySelectorAll('input[name="appAction"]')).some(
+                input => input.value === "SIGNIN_PWD_COLLECT"
+            )
         };
     }""")
     # The unified claim collector accepts only the identifier. Never submit
     # the configured password to that endpoint or to an account creation form.
     allowed = ("/ap/signin", "/ax/claim") if identifier_step else ("/ap/signin", "/ax/get")
     if not form:
+        logger.info("Amazon normal login form: no enclosing submit form.")
         return False
     action = urljoin(page.url, str(form.get("action", "")))
     method_post = str(form.get("method", "")).lower() == "post"
     accepted = method_post and _safe_auth_url(action, domain, allowed)
+    if (not accepted and not identifier_step and method_post
+            and form.get("normalPasswordForm") is True
+            and _normal_auth_page(action, domain)
+            and urlparse(action).path.rstrip("/") != "/ax/claim"):
+        # Amazon's unified sign-in flow can use a different first-party auth
+        # destination. Only a form declaring the exact normal password
+        # collection action qualifies, never a registration or challenge form.
+        accepted = True
     if not accepted:
         # Record only a safe classification, not URLs, query strings or form data.
         path = urlparse(action).path.rstrip("/")
-        route = path if path in ("/ap/signin", "/ax/claim", "/ax/get", "/ap/register") else "unrecognized"
-        logger.info("Amazon authentication form rejected: route=%s post=%s", route, method_post)
+        route = path if re.fullmatch(r"/(?:ap|ax)/[a-zA-Z/_-]{1,40}", path) else "unrecognized"
+        logger.info("Amazon authentication form rejected: route=%s post=%s first_party=%s normal_password_form=%s",
+                    route, method_post, _safe_amazon_origin(action, domain), form.get("normalPasswordForm") is True)
     return bool(accepted)
 
 
