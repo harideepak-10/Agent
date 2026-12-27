@@ -59,6 +59,10 @@ class Settings:
     browserless_session_timeout_ms: int = int(os.getenv("BROWSERLESS_SESSION_TIMEOUT_MS", "120000"))
     # Only this designated admin may receive an interactive private Amazon session URL.
     browserless_live_login_email: str = os.getenv("BROWSERLESS_LIVE_LOGIN_EMAIL", os.getenv("ADMIN_EMAIL", ""))
+    # Opt-in, server-only login credentials for the designated purchasing administrator.
+    amazon_auto_login: bool = os.getenv("AMAZON_AUTO_LOGIN", "false").strip().lower() in ("true", "1", "yes")
+    amazon_email: str = field(default_factory=lambda: os.getenv("AMAZON_EMAIL", ""), repr=False)
+    amazon_password: str = field(default_factory=lambda: os.getenv("AMAZON_PASSWORD", ""), repr=False)
 
     # --- purchasing ---
     # If a vendor's quote is more than this % above the approved estimate, it needs re-approval.
