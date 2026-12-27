@@ -497,8 +497,8 @@ function Decide({ plan, first, onDone, reload }) {
                 else window.location.assign(cart.cart_url);
                 toast(
                   cart.status === "CART_VERIFIED"
-                    ? "Amazon items were added and verified in your cart. Review them before checkout."
-                    : "Amazon cart needs review. Check the item results before checkout.",
+                    ? "Amazon items were verified in the saved Browserless account. Open Amazon with that same account to review."
+                    : "Amazon cart needs review. Check the saved account's cart before retrying.",
                   cart.status === "CART_VERIFIED" ? "success" : "error"
                 );
               } else {
@@ -802,8 +802,8 @@ function AmazonShopping({ requestId, rows }) {
       setCartResult(data);
       if (data.cart_url && Number(data.verified_count || 0) > 0) {
         setCartUrl(data.cart_url);
-        if (popup) popup.location.href = data.cart_url;
-        else window.location.assign(data.cart_url);
+        if (popup && !popup.closed) popup.location.href = data.cart_url;
+        // Keep the purchase page and its verification results available if the popup is blocked.
       } else {
         if (popup) popup.close();
         setCartUrl("");
@@ -811,14 +811,14 @@ function AmazonShopping({ requestId, rows }) {
       }
     } catch (e) {
       if (popup) popup.close();
-      setError(e.message || "Couldn't create Amazon cart link");
+      setError(e.message || "Amazon cart preparation failed");
     } finally { setBusy(""); }
   };
 
   const selectedCount = Object.keys(selected).length;
   return (
     <section className="panel" style={{ marginTop: 16 }}>
-      <div className="pr-head"><div><h3>Amazon product search</h3><p className="muted">Tavily finds live Amazon listings; Claude Haiku matches them to approved items. Select the correct listing for each item. The authenticated Browserless session adds the selected products and verifies their ASINs and quantities in your Amazon cart.</p></div></div>
+      <div className="pr-head"><div><h3>Amazon product search</h3><p className="muted">Tavily finds live Amazon listings; Claude Haiku matches them to approved items. Select the correct listing for each item. The saved Browserless account adds and verifies the selected products. Review the cart using the same Amazon.in account.</p></div></div>
       {rows.map((row) => (
         <div key={row.name} style={{ borderTop: "1px solid var(--line, #ddd)", padding: "12px 0" }}>
           <div className="pr-actions" style={{ justifyContent: "space-between" }}>
@@ -841,15 +841,17 @@ function AmazonShopping({ requestId, rows }) {
       {cartResult && <div className="panel" style={{ marginTop: 12, padding: 12 }}>
         <strong>{cartResult.status === "CART_VERIFIED" ? "Amazon cart verified" : "Amazon cart needs review"}</strong>
         <p className="muted">{cartResult.message}</p>
+        <p className="muted">Verified {Number(cartResult.verified_count || 0)} of {Number(cartResult.requested_count || selectedCount)} selected items.</p>
         {(cartResult.selected_items || []).map((item) => (
           <p key={item.asin} className="muted" style={{ margin: "6px 0" }}>
             {item.item_name || item.asin} · ASIN {item.asin} · Requested {item.quantity}
             {item.cart_quantity != null ? ` · Cart ${item.cart_quantity}` : " · Cart quantity not confirmed"}
             {` · ${item.status}`}
+            {item.message ? <><br />{item.message}</> : null}
           </p>
         ))}
-        {cartUrl && <p><a href={cartUrl} target="_blank" rel="noreferrer">Open verified Amazon cart</a></p>}
-        <p className="muted">Review current prices and delivery details, then complete checkout manually. This app does not place orders or process payments.</p>
+        {cartUrl && <p><a href={cartUrl} target="_blank" rel="noreferrer">Open Amazon cart to review</a></p>}
+        <p className="muted">Use the same Amazon account as the saved Browserless profile. Review current prices, quantities and delivery details. This app does not place orders or process payments.</p>
       </div>}
     </section>
   );
