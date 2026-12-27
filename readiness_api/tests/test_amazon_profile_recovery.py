@@ -182,7 +182,10 @@ class ProfileRegressionTests(unittest.IsolatedAsyncioTestCase):
     async def test_mock_browser_adds_requested_quantity_and_verifies_cart(self):
         cart_locators = {"#sc-active-cart": visible(), GREETING: visible("Hello, Example")}
         select = visible("1")
-        select.select_option = AsyncMock()
+        select.evaluate = AsyncMock(return_value=["1", "2", "3"])
+        async def select_value(value, **kwargs):
+            select.text = value
+        select.select_option = AsyncMock(side_effect=select_value)
         button = visible()
         button.is_enabled = AsyncMock(return_value=True)
         async def click(**kwargs):
@@ -212,6 +215,104 @@ class ProfileRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response["selected_items"][0]["cart_quantity"], 2)
         self.assertEqual(page.visits, [HOME, CART, ITEM["product_url"], CART])
         browser.close.assert_awaited_once()
+
+    async def test_only_one_stock_adds_one_and_verifies_partial_cart(self):
+        cart_locators = {"#sc-active-cart": visible(), GREETING: visible("Hello, Example")}
+        button = visible()
+        button.is_enabled = AsyncMock(return_value=True)
+        async def click(**kwargs):
+            cart_locators[f"#sc-active-cart [data-asin='{ASIN}']:visible"] = visible(children={
+                "select[name='quantity'], input[name='quantity'], input[data-a-id='quantity']": visible("1"),
+            })
+        button.click = AsyncMock(side_effect=click)
+        page = Page({
+            HOME: {"locators": {GREETING: visible("Hello, Example")}},
+            CART: {"locators": cart_locators},
+            ITEM["product_url"]: {"locators": {GREETING: visible("Hello, Example"),
+                    "#availability": visible("Only 1 left in stock."), "#add-to-cart-button": button}},
+        })
+        context = SimpleNamespace(pages=[page], cookies=AsyncMock(return_value=[]))
+        browser = SimpleNamespace(contexts=[context], close=AsyncMock())
+        pw = SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=AsyncMock(return_value=browser)))
+        manager = AsyncMock()
+        manager.__aenter__.return_value = pw
+        with patch("playwright.async_api.async_playwright", return_value=manager), \
+             patch.object(service.settings, "browserless_api_key", "test-only"), \
+             patch.object(service.settings, "browserless_profile", "amazon-in"):
+            response = await service.add_approved_items_to_cart([ITEM])
+            retry = await service.add_approved_items_to_cart([ITEM])
+        button.click.assert_awaited_once()
+        self.assertEqual(response["status"], "PARTIAL_OR_REVIEW_REQUIRED")
+        self.assertEqual(response["verified_count"], 0)
+        self.assertEqual(response["partial_count"], 1)
+        self.assertEqual(response["verified_units"], 1)
+        self.assertEqual(response["requested_units"], 2)
+        self.assertEqual(response["cart_url"], CART)
+        line = response["selected_items"][0]
+        self.assertEqual(line["quantity"], 2)
+        self.assertEqual(line["available_stock"], 1)
+        self.assertEqual(line["cart_quantity"], 1)
+        self.assertEqual(line["remaining_quantity"], 1)
+        self.assertEqual(line["status"], "PARTIALLY_VERIFIED_IN_CART")
+        self.assertIn("only 1 unit(s) in stock", line["message"])
+        self.assertEqual(retry["partial_count"], 1)
+        self.assertIn("no duplicate", retry["selected_items"][0]["message"])
+
+    async def test_quantity_dropdown_limits_to_available_option(self):
+        for stock_notice in ("Only 1 left in stock.", "In stock"):
+            select = visible("1")
+            select.evaluate = AsyncMock(return_value=["1"])
+            select.select_option = AsyncMock()
+            button = visible()
+            button.is_enabled = AsyncMock(return_value=True)
+            button.click = AsyncMock()
+            page = Page({ITEM["product_url"]: {"locators": {
+                GREETING: visible("Hello, Example"), "#quantity": select,
+                "#availability": visible(stock_notice), "#add-to-cart-button": button,
+            }}})
+            result = await service._add_one(page, ITEM, "amazon.in")
+            self.assertEqual(result["status"], "ADD_ATTEMPTED")
+            self.assertEqual(result["attempted_quantity"], 1)
+            self.assertEqual(result["quantity"], 2)
+            select.select_option.assert_not_awaited()
+            button.click.assert_awaited_once()
+            if stock_notice == "In stock":
+                self.assertNotIn("available_stock", result)
+                self.assertEqual(result["offered_quantity"], 1)
+
+    async def test_out_of_stock_and_unknown_quantities_do_not_add(self):
+        for availability, status in (("Currently unavailable.", "OUT_OF_STOCK"),
+                                     ("In stock", "MANUAL_REVIEW")):
+            button = visible()
+            button.click = AsyncMock()
+            page = Page({ITEM["product_url"]: {"locators": {
+                GREETING: visible("Hello, Example"), "#availability": visible(availability),
+                "#add-to-cart-button": button,
+            }}})
+            result = await service._add_one(page, ITEM, "amazon.in")
+            self.assertEqual(result["status"], status)
+            button.click.assert_not_awaited()
+
+    async def test_nonconfirmed_selection_never_clicks_add(self):
+        select = visible("1")
+        select.evaluate = AsyncMock(return_value=["1", "2"])
+        select.select_option = AsyncMock()  # Selection did not actually change.
+        button = visible()
+        button.click = AsyncMock()
+        page = Page({ITEM["product_url"]: {"locators": {
+            GREETING: visible("Hello, Example"), "#quantity": select, "#add-to-cart-button": button,
+        }}})
+        result = await service._add_one(page, ITEM, "amazon.in")
+        self.assertEqual(result["status"], "MANUAL_REVIEW")
+        button.click.assert_not_awaited()
+
+    def test_final_verification_does_not_report_stale_or_excess_quantity(self):
+        attempt = {**ITEM, "status": "PARTIALLY_VERIFIED_IN_CART", "cart_quantity": 1, "remaining_quantity": 1}
+        lost = service._merge_cart_verification(attempt, {**ITEM, "status": "NOT_VERIFIED"})
+        self.assertIsNone(lost["cart_quantity"])
+        self.assertNotIn("remaining_quantity", lost)
+        excess = service._merge_cart_verification(attempt, {**ITEM, "status": "QUANTITY_MISMATCH", "cart_quantity": 3})
+        self.assertEqual(excess["status"], "QUANTITY_MISMATCH")
 
     async def test_retry_does_not_add_already_verified_item(self):
         page = Page()
