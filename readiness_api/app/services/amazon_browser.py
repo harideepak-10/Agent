@@ -200,18 +200,31 @@ async def _safe_login_control(page, control, domain: str) -> bool:
                 and _safe_signin_url(str(form.get("action", "")), domain))
 
 
-async def _submit_login_step(page, field, buttons, value, domain: str) -> None:
+async def _submit_login_step(page, field, buttons, value, domain: str, *, button_label: str) -> None:
     """Submit one recognized normal login form, never a challenge."""
     if await _login_verification_required(page, domain):
         raise AmazonAuthenticationRequired("Amazon requires manual security verification before continuing.")
-    button = await _visible_control(page, buttons)
-    if (button is None or not await button.is_enabled()
-            or not await _safe_login_control(page, field, domain)
-            or not await _safe_login_control(page, button, domain)):
+    # Amazon uses both a native submit button and a styled "Continue" wrapper,
+    # depending on the layout. Prefer the actual visible accessible button.
+    button = None
+    try:
+        candidate = page.get_by_role("button", name=button_label, exact=True).first
+        if await candidate.count() and await candidate.is_visible():
+            button = candidate
+    except Exception:
+        pass
+    if button is None:
+        button = await _visible_control(page, buttons)
+    field_safe = await _safe_login_control(page, field, domain)
+    button_safe = button is not None and await _safe_login_control(page, button, domain)
+    logger.info("Amazon normal login form: step=%s visible_submit=%s input_form_safe=%s submit_form_safe=%s",
+                button_label, button is not None, field_safe, button_safe)
+    if not field_safe or not button_safe:
         raise AmazonAuthenticationRequired("Amazon's sign-in form could not be safely recognized. Complete sign-in manually.")
     await field.fill(value, timeout=5000)
     # Recheck the page/form before clicking in case sign-in UI changed.
-    if await _login_verification_required(page, domain) or not await _safe_login_control(page, button, domain):
+    if (await _login_verification_required(page, domain) or not await _safe_login_control(page, button, domain)
+            or not await button.is_enabled()):
         raise AmazonAuthenticationRequired("Amazon changed the login form. Complete verification manually.")
     await button.click(timeout=12000)
     await page.wait_for_timeout(800)
@@ -252,7 +265,11 @@ async def _automatic_login(page, domain: str) -> None:
             # Never submit a configured password for an unknown pre-selected account.
             raise AmazonAuthenticationRequired("Amazon did not show the username field. Confirm the intended account manually.")
         if email_field is not None and password_field is None:
-            await _submit_login_step(page, email_field, ("input#continue", "#continue input[type='submit']", "button#continue", "input#continue-button", "input[type='submit'][aria-labelledby='continue-announce']"), email, domain)
+            await _submit_login_step(page, email_field, (
+                "input#continue", "#continue input[type='submit']", "button#continue",
+                "input#continue-button", "input[type='submit'][aria-labelledby='continue-announce']",
+                "input[type='submit'][value='Continue']", "#continue-announce", "#continue",
+            ), email, domain, button_label="Continue")
         elif email_field is not None:
             # Some sign-in layouts show both fields together.
             if not await _safe_login_control(page, email_field, domain):
@@ -265,7 +282,7 @@ async def _automatic_login(page, domain: str) -> None:
         password_field = await _visible_control(page, ("#ap_password", "input[name='password'][type='password']"))
         if password_field is None:
             raise AmazonAuthenticationRequired("Amazon did not show the expected password field. Complete sign-in manually.")
-        await _submit_login_step(page, password_field, ("#signInSubmit", "button[name='signInSubmit']", "input[name='signInSubmit']"), password, domain)
+        await _submit_login_step(page, password_field, ("#signInSubmit", "button[name='signInSubmit']", "input[name='signInSubmit']"), password, domain, button_label="Sign in")
         if await _login_verification_required(page, domain):
             raise AmazonAuthenticationRequired("Amazon requests manual OTP or security verification.")
         if _safe_signin_url(page.url or "", domain):
