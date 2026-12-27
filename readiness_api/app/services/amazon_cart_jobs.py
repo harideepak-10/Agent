@@ -110,7 +110,7 @@ async def _recover_login(job, context, page, domain, cookie_count, reason, start
     cdp.on("Browserless.liveComplete", on_complete)
     try:
         job.set_stage("WAITING_FOR_LOGIN",
-                      "The restored session did not confirm login. Open the private Amazon session, "
+                      reason + " Open the private Amazon session, "
                       "sign in manually if required, and choose Done. The cart will resume automatically.", link)
         # Use the provider's applied lifetime when present. Never wait beyond the
         # configured limit. A completed/closed/timed-out viewer is not proof of login.
@@ -139,10 +139,13 @@ async def _run(job, allow_handoff, before_mutation):
         job.set_stage("VERIFYING", "Login confirmed. Checking the approved request and Amazon cart…")
         await before_mutation()
 
+    def authenticating():
+        job.set_stage("AUTHENTICATING", "Signing in to Amazon with the configured purchasing account…")
+
     try:
         job.result = await add_approved_items_to_cart(
             job.items, recover_auth=recover if allow_handoff else None,
-            before_mutation=check_approval,
+            before_mutation=check_approval, on_authenticating=authenticating,
         )
         job.set_stage("COMPLETE", job.result["message"])
     except asyncio.CancelledError:
@@ -181,7 +184,7 @@ def start(owner: int, request_id: int, items: list[dict], *, allow_handoff: bool
 def cancel(job: CartJob):
     # Only pre-mutation stages can be cancelled. Once cart work has started,
     # wait for verification instead of interrupting a potentially successful add.
-    if job.status not in {"CONNECTING", "WAITING_FOR_LOGIN"}:
+    if job.status not in {"CONNECTING", "AUTHENTICATING", "WAITING_FOR_LOGIN"}:
         raise AmazonBrowserError("The cart operation is already verifying or finished. Wait for its result.")
     job.set_stage("CANCELLED", "Cart session cancelled; no cart action was attempted.")
     if job.task and not job.task.done():

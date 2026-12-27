@@ -859,7 +859,7 @@ function AmazonShopping({ requestId, rows }) {
       ))}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="pr-actions">
-        <button className="btn primary sm" disabled={!selectedCount || !!busy} onClick={() => openCart("add")}>{busy === "add" ? (cartJob?.status === "WAITING_FOR_LOGIN" ? "Waiting for Amazon sign-in…" : "Adding and verifying…") : `Add selected products to Amazon cart (${selectedCount})`}</button>
+        <button className="btn primary sm" disabled={!selectedCount || !!busy} onClick={() => openCart("add")}>{busy === "add" ? (cartJob?.status === "WAITING_FOR_LOGIN" ? "Waiting for Amazon sign-in…" : cartJob?.status === "AUTHENTICATING" ? "Signing in to Amazon…" : "Adding and verifying…") : `Add selected products to Amazon cart (${selectedCount})`}</button>
       </div>
       {cartJob && <div className="panel" style={{ marginTop: 12, padding: 12 }} role="status">
         <strong>{cartJob.status === "WAITING_FOR_LOGIN" ? "Amazon session needs your attention" : "Preparing Amazon cart"}</strong>
@@ -869,12 +869,12 @@ function AmazonShopping({ requestId, rows }) {
           <p>Open the private session to sign in to the intended Amazon account. Choose Done only after sign-in; this will refresh the configured profile and resume the selected items in the same session. Do not check out.</p>
           <a className="btn primary sm" href={cartJob.live_url} target="_blank" rel="noopener noreferrer">Open private Amazon session</a>
         </>}
-        {["CONNECTING", "WAITING_FOR_LOGIN"].includes(cartJob.status) && <button className="btn ghost sm" onClick={cancelCart}>Cancel cart preparation</button>}
+        {["CONNECTING", "AUTHENTICATING", "WAITING_FOR_LOGIN"].includes(cartJob.status) && <button className="btn ghost sm" onClick={cancelCart}>Cancel cart preparation</button>}
       </div>}
       {cartResult && <div className="panel" style={{ marginTop: 12, padding: 12 }}>
         <strong>{cartResult.status === "CART_VERIFIED" ? "Amazon cart verified" : "Amazon cart needs review"}</strong>
         <p className="muted">{cartResult.message}</p>
-        {cartResult.profile_refreshed === false && <p className="muted">The cart used the manually authenticated session, but Browserless could not save the refreshed profile for later requests.</p>}
+        {cartResult.profile_refreshed === false && <p className="muted">The cart used the authenticated session, but Browserless could not save the refreshed profile for later requests.</p>}
         <p className="muted">Verified {Number(cartResult.verified_count || 0)} of {Number(cartResult.requested_count || selectedCount)} selected items.</p>
         {(cartResult.selected_items || []).map((item) => (
           <p key={item.asin} className="muted" style={{ margin: "6px 0" }}>
