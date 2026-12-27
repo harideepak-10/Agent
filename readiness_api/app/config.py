@@ -57,6 +57,8 @@ class Settings:
     browserless_profile: str = os.getenv("BROWSERLESS_PROFILE", "amazon-in")
     browserless_region: str = os.getenv("BROWSERLESS_REGION", "production-sfo.browserless.io")
     browserless_session_timeout_ms: int = int(os.getenv("BROWSERLESS_SESSION_TIMEOUT_MS", "120000"))
+    # Only this designated admin may receive an interactive private Amazon session URL.
+    browserless_live_login_email: str = os.getenv("BROWSERLESS_LIVE_LOGIN_EMAIL", os.getenv("ADMIN_EMAIL", ""))
 
     # --- purchasing ---
     # If a vendor's quote is more than this % above the approved estimate, it needs re-approval.

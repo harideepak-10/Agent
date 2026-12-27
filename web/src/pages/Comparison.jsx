@@ -762,6 +762,7 @@ function AmazonShopping({ requestId, rows }) {
   const [busy, setBusy] = useState("");
   const [cartUrl, setCartUrl] = useState("");
   const [cartResult, setCartResult] = useState(null);
+  const [cartJob, setCartJob] = useState(null);
   const [error, setError] = useState("");
 
   const search = async (row) => {
@@ -790,29 +791,51 @@ function AmazonShopping({ requestId, rows }) {
     setCartResult(null);
   };
 
+  const sessionPath = `/purchase-requests/${requestId}/amazon/cart-session`;
   const openCart = async (action) => {
     const items = Object.values(selected);
     if (!items.length) { setError("Select at least one Amazon product first."); return; }
-    // Pre-open synchronously from the click so popup blockers do not block the
-    // eventual Amazon URL after the API request completes.
+    // Reserve a tab for successful cart review. If authentication is required,
+    // close the blank tab and give the initiating admin an explicit private link.
     const popup = window.open("about:blank", "_blank");
-    setBusy(action); setError(""); setCartResult(null); setCartUrl("");
+    if (popup) popup.opener = null;
+    setBusy(action); setError(""); setCartResult(null); setCartUrl(""); setCartJob(null);
     try {
-      const data = await post(`/purchase-requests/${requestId}/amazon/cart-link`, { items });
+      let job = await post(sessionPath, { items });
+      const deadline = Date.now() + 360000;
+      while (!["COMPLETE", "FAILED", "CANCELLED"].includes(job.status)) {
+        setCartJob(job);
+        if (job.status === "WAITING_FOR_LOGIN" && popup && !popup.closed) popup.close();
+        if (Date.now() >= deadline) throw new Error("Cart operation timed out. Check the Amazon cart before retrying.");
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        job = await get(`${sessionPath}/${job.job_id}`);
+      }
+      setCartJob(null);
+      if (job.status !== "COMPLETE" || !job.result) {
+        throw new Error(job.message || "Amazon cart preparation needs review.");
+      }
+      const data = job.result;
       setCartResult(data);
       if (data.cart_url && Number(data.verified_count || 0) > 0) {
         setCartUrl(data.cart_url);
         if (popup && !popup.closed) popup.location.href = data.cart_url;
-        // Keep the purchase page and its verification results available if the popup is blocked.
       } else {
-        if (popup) popup.close();
+        if (popup && !popup.closed) popup.close();
         setCartUrl("");
         setError(data.message || "Amazon did not verify the selected products in your cart.");
       }
     } catch (e) {
-      if (popup) popup.close();
+      if (popup && !popup.closed) popup.close();
       setError(e.message || "Amazon cart preparation failed");
-    } finally { setBusy(""); }
+    } finally { setBusy(""); setCartJob(null); }
+  };
+
+  const cancelCart = async () => {
+    if (!cartJob?.job_id) return;
+    try {
+      const job = await post(`${sessionPath}/${cartJob.job_id}/cancel`, {});
+      setCartJob(job);
+    } catch (e) { setError(e.message || "Could not cancel the Amazon session."); }
   };
 
   const selectedCount = Object.keys(selected).length;
@@ -827,7 +850,7 @@ function AmazonShopping({ requestId, rows }) {
           </div>
           {(results[row.name] || []).map((product) => (
             <label key={product.asin} style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: "8px 0" }}>
-              <input type="checkbox" checked={selected[row.name]?.asin === product.asin} onChange={(e) => toggle(row, product, e.target.checked)} />
+              <input type="checkbox" disabled={!!busy} checked={selected[row.name]?.asin === product.asin} onChange={(e) => toggle(row, product, e.target.checked)} />
               <span><strong>{product.title}</strong><br /><small className="muted">ASIN: {product.asin}{product.price != null ? ` · ₹${product.price}` : " · Price not verified"}</small><br /><a href={product.url} target="_blank" rel="noreferrer">View on Amazon.in</a>{product.match_reason ? <small className="muted"> · {product.match_reason}</small> : null}</span>
             </label>
           ))}
@@ -836,11 +859,22 @@ function AmazonShopping({ requestId, rows }) {
       ))}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="pr-actions">
-        <button className="btn primary sm" disabled={!selectedCount || !!busy} onClick={() => openCart("add")}>{busy === "add" ? "Adding and verifying…" : `Add selected products to Amazon cart (${selectedCount})`}</button>
+        <button className="btn primary sm" disabled={!selectedCount || !!busy} onClick={() => openCart("add")}>{busy === "add" ? (cartJob?.status === "WAITING_FOR_LOGIN" ? "Waiting for Amazon sign-in…" : "Adding and verifying…") : `Add selected products to Amazon cart (${selectedCount})`}</button>
       </div>
+      {cartJob && <div className="panel" style={{ marginTop: 12, padding: 12 }} role="status">
+        <strong>{cartJob.status === "WAITING_FOR_LOGIN" ? "Amazon session needs your attention" : "Preparing Amazon cart"}</strong>
+        <p>{cartJob.message}</p>
+        {cartJob.restored_cookie_count != null && <p className="muted">Restored Amazon cookies: {cartJob.restored_cookie_count}. A cookie count alone does not confirm login.</p>}
+        {cartJob.live_url && <>
+          <p>Open the private session to sign in to the intended Amazon account. Choose Done only after sign-in; this will refresh the configured profile and resume the selected items in the same session. Do not check out.</p>
+          <a className="btn primary sm" href={cartJob.live_url} target="_blank" rel="noopener noreferrer">Open private Amazon session</a>
+        </>}
+        {["CONNECTING", "WAITING_FOR_LOGIN"].includes(cartJob.status) && <button className="btn ghost sm" onClick={cancelCart}>Cancel cart preparation</button>}
+      </div>}
       {cartResult && <div className="panel" style={{ marginTop: 12, padding: 12 }}>
         <strong>{cartResult.status === "CART_VERIFIED" ? "Amazon cart verified" : "Amazon cart needs review"}</strong>
         <p className="muted">{cartResult.message}</p>
+        {cartResult.profile_refreshed === false && <p className="muted">The cart used the manually authenticated session, but Browserless could not save the refreshed profile for later requests.</p>}
         <p className="muted">Verified {Number(cartResult.verified_count || 0)} of {Number(cartResult.requested_count || selectedCount)} selected items.</p>
         {(cartResult.selected_items || []).map((item) => (
           <p key={item.asin} className="muted" style={{ margin: "6px 0" }}>

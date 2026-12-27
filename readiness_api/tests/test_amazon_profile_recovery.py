@@ -62,7 +62,7 @@ class Page:
 
 
 HOME = "https://www.amazon.in/"
-ACCOUNT = HOME + "gp/your-account"
+ACCOUNT = HOME + "gp/css/homepage.html"
 CART = HOME + "gp/cart/view.html"
 GREETING = "#nav-link-accountList-nav-line-1"
 ASIN = "B0G1C5746J"
