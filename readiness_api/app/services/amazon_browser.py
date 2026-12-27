@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import time
 import re
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urljoin
 
 from ..config import settings
 
@@ -112,6 +112,176 @@ def _classify_account_label(label: str) -> str:
 def _on_amazon(page, domain: str) -> bool:
     url = urlparse(page.url or "")
     return url.scheme == "https" and url.hostname in (domain, f"www.{domain}")
+
+
+def _safe_signin_url(url: str, domain: str) -> bool:
+    """Never send credentials to a different host, HTTP, or non-login path."""
+    try:
+        parsed = urlparse(url)
+        return (
+            parsed.scheme == "https"
+            and parsed.hostname in (domain, f"www.{domain}")
+            and parsed.port in (None, 443)
+            and not parsed.username and not parsed.password
+            and parsed.path.rstrip("/") == "/ap/signin"
+        )
+    except ValueError:
+        return False
+
+
+async def _login_verification_required(page, domain: str) -> bool:
+    """Distinguish a normal sign-in form from a security challenge."""
+    path = urlparse(page.url or "").path.lower()
+    if any(part in path for part in ("captcha", "robot-check", "/ap/cvf", "/ap/mfa", "/ap/challenge", "/ap/verify", "/ap/approval", "/ap/forgotpassword")):
+        return True
+    return any([
+        await _visible(page, selector) for selector in (
+            "#captchacharacters", "form[action*='validateCaptcha']",
+            "input[name='cvf_captcha_input']", "#auth-mfa-otpcode",
+            "input[name='otpCode']", "input[autocomplete='one-time-code']",
+            "#cvf-input-code", "#auth-captcha-image", "#auth-captcha-guess",
+            "input[name='code']", "#approvalPollingPage",
+        )
+    ])
+
+
+async def _visible_control(page, selectors):
+    for selector in selectors:
+        locator = page.locator(selector).first
+        if await locator.count() and await locator.is_visible():
+            return locator
+    return None
+
+
+async def _open_signin(page, domain: str) -> None:
+    """Follow Amazon's own sign-in link, preserving its normal return parameters."""
+    if _safe_signin_url(page.url or "", domain):
+        return
+    if not _on_amazon(page, domain) or await _login_verification_required(page, domain):
+        raise AmazonAuthenticationRequired("Amazon requires manual sign-in or security verification.")
+    account = page.locator("#nav-link-accountList").first
+    if await account.count() and await account.is_visible():
+        # Some layouts only show the sign-in link when the account menu opens.
+        try:
+            await account.hover(timeout=2000)
+        except Exception:
+            pass
+    selectors = ("#nav-link-accountList", "#nav-flyout-ya-signin a", "#nav-link-accountList a", "a[href*='/ap/signin']")
+    for selector in selectors:
+        locator = page.locator(selector)
+        for index in range(min(await locator.count(), 12)):
+            link = locator.nth(index)
+            if not await link.is_visible():
+                continue
+            href = await link.get_attribute("href")
+            target = urljoin(page.url, href or "")
+            if _safe_signin_url(target, domain):
+                await page.goto(target, wait_until="domcontentloaded", timeout=15000)
+                if not _on_amazon(page, domain):
+                    raise AmazonBrowserError("Amazon sign-in opened an unexpected destination.")
+                return
+    raise AmazonAuthenticationRequired("Amazon did not expose a recognized sign-in link. Open the private session to sign in.")
+
+
+async def _safe_login_control(page, control, domain: str) -> bool:
+    """Check the actual form destination and method before filling or submitting."""
+    if not _safe_signin_url(page.url or "", domain):
+        return False
+    # Use browser-resolved DOM properties, including submit-button overrides.
+    form = await control.evaluate("""el => {
+        const f = el.form || el.closest('form');
+        if (!f) return null;
+        return {
+            action: el.hasAttribute('formaction') ? el.formAction : f.action,
+            method: el.hasAttribute('formmethod') ? el.formMethod : f.method
+        };
+    }""")
+    return bool(form and str(form.get("method", "")).lower() == "post"
+                and _safe_signin_url(str(form.get("action", "")), domain))
+
+
+async def _submit_login_step(page, field, buttons, value, domain: str) -> None:
+    """Submit one recognized normal login form, never a challenge."""
+    if await _login_verification_required(page, domain):
+        raise AmazonAuthenticationRequired("Amazon requires manual security verification before continuing.")
+    button = await _visible_control(page, buttons)
+    if (button is None or not await button.is_enabled()
+            or not await _safe_login_control(page, field, domain)
+            or not await _safe_login_control(page, button, domain)):
+        raise AmazonAuthenticationRequired("Amazon's sign-in form could not be safely recognized. Complete sign-in manually.")
+    await field.fill(value, timeout=5000)
+    # Recheck the page/form before clicking in case sign-in UI changed.
+    if await _login_verification_required(page, domain) or not await _safe_login_control(page, button, domain):
+        raise AmazonAuthenticationRequired("Amazon changed the login form. Complete verification manually.")
+    await button.click(timeout=12000)
+    await page.wait_for_timeout(800)
+    if not _on_amazon(page, domain):
+        raise AmazonBrowserError("Amazon sign-in opened an unexpected destination.")
+
+
+async def _clear_login_password(page, domain: str) -> None:
+    # Do not leave a filled password visible to a live-session viewer after a failure.
+    if not _on_amazon(page, domain):
+        return
+    control = await _visible_control(page, ("#ap_password", "input[name='password'][type='password']"))
+    if control is not None:
+        try:
+            await control.fill("", timeout=3000)
+        except Exception:
+            # Stop rather than hand off a session potentially containing a filled password.
+            raise AmazonBrowserError("Automatic sign-in stopped. Start a new session to sign in manually.") from None
+
+
+async def _automatic_login(page, domain: str) -> None:
+    """One controlled username/password attempt, without automating MFA or CAPTCHA."""
+    email, password = settings.amazon_email.strip(), settings.amazon_password
+    if not email or not password:
+        raise AmazonAuthenticationRequired("Automatic login is enabled but AMAZON_EMAIL or AMAZON_PASSWORD is missing. Complete sign-in manually.")
+    logger.info("Amazon automatic sign-in: starting normal credential login.")
+    try:
+        if await _login_verification_required(page, domain):
+            raise AmazonAuthenticationRequired("Amazon requests manual security verification.")
+        await _open_signin(page, domain)
+        if await _login_verification_required(page, domain):
+            raise AmazonAuthenticationRequired("Amazon requests manual security verification.")
+        if not _safe_signin_url(page.url or "", domain):
+            raise AmazonAuthenticationRequired("Amazon did not open a recognized sign-in form.")
+        email_field = await _visible_control(page, ("#ap_email", "#ap_email_login", "input[name='email']"))
+        password_field = await _visible_control(page, ("#ap_password", "input[name='password'][type='password']"))
+        if email_field is None:
+            # Never submit a configured password for an unknown pre-selected account.
+            raise AmazonAuthenticationRequired("Amazon did not show the username field. Confirm the intended account manually.")
+        if email_field is not None and password_field is None:
+            await _submit_login_step(page, email_field, ("input#continue", "#continue input[type='submit']", "button#continue", "input#continue-button", "input[type='submit'][aria-labelledby='continue-announce']"), email, domain)
+        elif email_field is not None:
+            # Some sign-in layouts show both fields together.
+            if not await _safe_login_control(page, email_field, domain):
+                raise AmazonAuthenticationRequired("Amazon's username field could not be safely recognized.")
+            await email_field.fill(email, timeout=5000)
+        if await _login_verification_required(page, domain):
+            raise AmazonAuthenticationRequired("Amazon requests manual OTP or security verification.")
+        # Input may be pre-filled or the username step may have navigated.
+        # Only submit a password on the known, same-origin sign-in page.
+        password_field = await _visible_control(page, ("#ap_password", "input[name='password'][type='password']"))
+        if password_field is None:
+            raise AmazonAuthenticationRequired("Amazon did not show the expected password field. Complete sign-in manually.")
+        await _submit_login_step(page, password_field, ("#signInSubmit", "button[name='signInSubmit']", "input[name='signInSubmit']"), password, domain)
+        if await _login_verification_required(page, domain):
+            raise AmazonAuthenticationRequired("Amazon requests manual OTP or security verification.")
+        if _safe_signin_url(page.url or "", domain):
+            raise AmazonAuthenticationRequired("Amazon did not complete automatic sign-in. Check the configured credentials or sign in manually.")
+        if await _challenge_present(page):
+            raise AmazonAuthenticationRequired("Amazon requests manual sign-in or security verification.")
+        await _ensure_authenticated(page, domain)
+        logger.info("Amazon automatic sign-in: authenticated account confirmed.")
+    except AmazonBrowserError:
+        await _clear_login_password(page, domain)
+        raise
+    except Exception:
+        await _clear_login_password(page, domain)
+        # Playwright error strings may include entered values or navigation details.
+        logger.warning("Amazon automatic sign-in: normal login form did not complete.")
+        raise AmazonAuthenticationRequired("Automatic Amazon sign-in did not complete. Open the private session to continue manually.") from None
 
 
 async def _profile_cookie_count(context, domain: str = "amazon.in") -> int | None:
@@ -333,7 +503,7 @@ async def _verify_cart(page, items: list[dict], domain: str) -> list[dict]:
 
 async def add_approved_items_to_cart(
     items: list[dict], amazon_domain: str = "amazon.in", *,
-    recover_auth=None, before_mutation=None,
+    recover_auth=None, before_mutation=None, on_authenticating=None,
 ) -> dict:
     """Serialize operations on the shared profile within this API worker."""
     global _profile_busy
@@ -341,12 +511,12 @@ async def add_approved_items_to_cart(
         raise AmazonBrowserError("The Amazon account is already preparing another cart. Wait for it to finish.")
     _profile_busy = True
     try:
-        return await _run_cart(items, amazon_domain, recover_auth, before_mutation)
+        return await _run_cart(items, amazon_domain, recover_auth, before_mutation, on_authenticating)
     finally:
         _profile_busy = False
 
 
-async def _run_cart(items, amazon_domain, recover_auth, before_mutation) -> dict:
+async def _run_cart(items, amazon_domain, recover_auth, before_mutation, on_authenticating=None) -> dict:
     """Add only supplied approved items, then verify ASINs and quantities in cart."""
     if not settings.browserless_api_key or not settings.browserless_profile:
         raise AmazonBrowserError(
@@ -397,13 +567,27 @@ async def _run_cart(items, amazon_domain, recover_auth, before_mutation) -> dict
                         raise
                     if not _on_amazon(page, amazon_domain):
                         raise AmazonBrowserError("Amazon opened an unexpected destination. No cart action was attempted.")
-                    # Keep the original CDP session open while the administrator
-                    # completes login. A fresh browser would lose the very state
-                    # the administrator just established.
-                    await recover_auth(context, page, amazon_domain, cookie_count, str(exc), started_at)
-                    await _ensure_authenticated(page, amazon_domain)
-                    # The manual handoff tells the administrator this dedicated
-                    # Amazon profile will be refreshed only after confirmed login.
+                    reason = str(exc)
+                    authenticated = False
+                    # Only the same designated administrator who may receive a
+                    # private handoff may initiate credential-based recovery.
+                    if settings.amazon_auto_login:
+                        if on_authenticating is not None:
+                            on_authenticating()
+                        try:
+                            await _automatic_login(page, amazon_domain)
+                            authenticated = True
+                        except AmazonAuthenticationRequired as login_exc:
+                            reason = str(login_exc)
+                            logger.info("Amazon automatic sign-in requires manual continuation.")
+                    if not authenticated:
+                        # Keep the original CDP session open while the administrator
+                        # completes login or verification. Do not retry credentials.
+                        if not _on_amazon(page, amazon_domain):
+                            raise AmazonBrowserError("Amazon opened an unexpected destination. No cart action was attempted.")
+                        await recover_auth(context, page, amazon_domain, cookie_count, reason, started_at)
+                        await _ensure_authenticated(page, amazon_domain)
+                    # Refresh the dedicated profile only after confirmed login.
                     try:
                         cdp = await context.new_cdp_session(page)
                         saved = await cdp.send("Browserless.refreshProfile", {"name": settings.browserless_profile.strip()})
@@ -412,6 +596,8 @@ async def _run_cart(items, amazon_domain, recover_auth, before_mutation) -> dict
                         refreshed = False
                     if not refreshed:
                         logger.warning("Amazon session authenticated; profile refresh unavailable. Continuing in the same session.")
+                    else:
+                        logger.info("Amazon authenticated Browserless profile refreshed.")
                 if before_mutation is not None:
                     await before_mutation()
 
