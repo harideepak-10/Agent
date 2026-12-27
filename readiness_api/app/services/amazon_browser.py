@@ -114,7 +114,7 @@ def _on_amazon(page, domain: str) -> bool:
     return url.scheme == "https" and url.hostname in (domain, f"www.{domain}")
 
 
-def _safe_signin_url(url: str, domain: str) -> bool:
+def _safe_auth_url(url: str, domain: str, allowed_paths: tuple[str, ...]) -> bool:
     """Never send credentials to a different host, HTTP, or non-login path."""
     try:
         parsed = urlparse(url)
@@ -123,16 +123,22 @@ def _safe_signin_url(url: str, domain: str) -> bool:
             and parsed.hostname in (domain, f"www.{domain}")
             and parsed.port in (None, 443)
             and not parsed.username and not parsed.password
-            and parsed.path.rstrip("/") == "/ap/signin"
+            and parsed.path.rstrip("/") in allowed_paths
         )
     except ValueError:
         return False
 
 
+def _safe_signin_url(url: str, domain: str) -> bool:
+    # The current unified Amazon sign-in flow collects an identifier through
+    # /ax/claim and can serve the next normal login form at /ax/get.
+    return _safe_auth_url(url, domain, ("/ap/signin", "/ax/claim", "/ax/get"))
+
+
 async def _login_verification_required(page, domain: str) -> bool:
     """Distinguish a normal sign-in form from a security challenge."""
     path = urlparse(page.url or "").path.lower()
-    if any(part in path for part in ("captcha", "robot-check", "/ap/cvf", "/ap/mfa", "/ap/challenge", "/ap/verify", "/ap/approval", "/ap/forgotpassword")):
+    if any(part in path for part in ("captcha", "robot-check", "/ap/cvf", "/ap/mfa", "/ap/challenge", "/ap/verify", "/ap/approval", "/ap/forgotpassword", "/ax/challenge", "/ax/verify")):
         return True
     return any([
         await _visible(page, selector) for selector in (
@@ -183,7 +189,7 @@ async def _open_signin(page, domain: str) -> None:
     raise AmazonAuthenticationRequired("Amazon did not expose a recognized sign-in link. Open the private session to sign in.")
 
 
-async def _safe_login_control(page, control, domain: str) -> bool:
+async def _safe_login_control(page, control, domain: str, *, identifier_step=False) -> bool:
     """Check the actual form destination and method before filling or submitting."""
     if not _safe_signin_url(page.url or "", domain):
         return False
@@ -196,8 +202,14 @@ async def _safe_login_control(page, control, domain: str) -> bool:
             method: el.hasAttribute('formmethod') ? el.formMethod : f.method
         };
     }""")
-    return bool(form and str(form.get("method", "")).lower() == "post"
-                and _safe_signin_url(str(form.get("action", "")), domain))
+    # The unified claim collector accepts only the identifier. Never submit
+    # the configured password to that endpoint or to an account creation form.
+    allowed = ("/ap/signin", "/ax/claim") if identifier_step else ("/ap/signin",)
+    if not form:
+        return False
+    action = urljoin(page.url, str(form.get("action", "")))
+    return bool(str(form.get("method", "")).lower() == "post"
+                and _safe_auth_url(action, domain, allowed))
 
 
 async def _submit_login_step(page, field, buttons, value, domain: str, *, button_label: str) -> None:
@@ -215,15 +227,16 @@ async def _submit_login_step(page, field, buttons, value, domain: str, *, button
         pass
     if button is None:
         button = await _visible_control(page, buttons)
-    field_safe = await _safe_login_control(page, field, domain)
-    button_safe = button is not None and await _safe_login_control(page, button, domain)
+    identifier_step = button_label == "Continue"
+    field_safe = await _safe_login_control(page, field, domain, identifier_step=identifier_step)
+    button_safe = button is not None and await _safe_login_control(page, button, domain, identifier_step=identifier_step)
     logger.info("Amazon normal login form: step=%s visible_submit=%s input_form_safe=%s submit_form_safe=%s",
                 button_label, button is not None, field_safe, button_safe)
     if not field_safe or not button_safe:
         raise AmazonAuthenticationRequired("Amazon's sign-in form could not be safely recognized. Complete sign-in manually.")
     await field.fill(value, timeout=5000)
     # Recheck the page/form before clicking in case sign-in UI changed.
-    if (await _login_verification_required(page, domain) or not await _safe_login_control(page, button, domain)
+    if (await _login_verification_required(page, domain) or not await _safe_login_control(page, button, domain, identifier_step=identifier_step)
             or not await button.is_enabled()):
         raise AmazonAuthenticationRequired("Amazon changed the login form. Complete verification manually.")
     await button.click(timeout=12000)
