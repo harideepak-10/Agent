@@ -223,7 +223,9 @@ async def _safe_login_control(page, control, domain: str, *, identifier_step=Fal
     }""")
     # The unified claim collector accepts only the identifier. Never submit
     # the configured password to that endpoint or to an account creation form.
-    allowed = ("/ap/signin", "/ax/claim") if identifier_step else ("/ap/signin", "/ax/get")
+    # Live Amazon India uses /ax/claim/auth for the normal password
+    # collector after the separate /ax/claim identifier step.
+    allowed = ("/ap/signin", "/ax/claim") if identifier_step else ("/ap/signin", "/ax/get", "/ax/claim/auth")
     if not form:
         logger.info("Amazon normal login form: no enclosing submit form.")
         return False
