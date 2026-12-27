@@ -154,6 +154,21 @@ class LoginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[0] for call in page.pw.fill.await_args_list], [""])
         page.submit_button.click.assert_not_awaited()
 
+    async def test_unified_password_relative_get_route(self):
+        page = Page()
+        page.email.form["action"] = "/ax/claim"
+        page.continue_button.form["action"] = "/ax/claim"
+        page.pw.form["action"] = "get"
+        page.submit_button.form["action"] = "get"
+        async def collect_identifier(**kwargs):
+            page.url, page.stage = HOME + "ax/claim", "password"
+        page.continue_button.click = AsyncMock(side_effect=collect_identifier)
+        with patch.object(service, "_ensure_authenticated", AsyncMock()) as verify:
+            await service._automatic_login(page, "amazon.in")
+        page.pw.fill.assert_awaited_once()
+        page.submit_button.click.assert_awaited_once()
+        verify.assert_awaited_once()
+
     async def test_accessible_continue_becomes_enabled_after_email(self):
         page = Page()
         page.get_by_role = lambda role, name, exact: page.continue_button if name == "Continue" else page.submit_button
