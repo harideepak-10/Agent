@@ -6,6 +6,7 @@ CAPTCHA, or other Amazon security challenges.
 from __future__ import annotations
 
 import logging
+import time
 import re
 from urllib.parse import quote, urlparse
 
@@ -16,6 +17,13 @@ logger = logging.getLogger(__name__)
 
 class AmazonBrowserError(RuntimeError):
     """A safe, user-facing Amazon browser automation error."""
+
+
+class AmazonAuthenticationRequired(AmazonBrowserError):
+    """The page is on Amazon but authenticated account state is not confirmed."""
+
+
+_profile_busy = False
 
 
 def _browserless_ws_url() -> str:
@@ -76,7 +84,7 @@ async def _challenge_present(page) -> bool:
 async def _account_label(page) -> str:
     # Prefer the actual greeting, not the enclosing menu which may also contain
     # unrelated sign-in links (e.g. switch accounts). Ignore hidden elements.
-    for selector in ("#nav-link-accountList-nav-line-1", "#nav-link-accountList"):
+    for selector in ("#nav-link-accountList-nav-line-1", "#nav-logobar-greeting", "#nav-link-accountList", "#nav-flyout-ya-signin"):
         try:
             locator = page.locator(selector).first
             if await locator.count() and await locator.is_visible():
@@ -115,13 +123,15 @@ async def _profile_cookie_count(context, domain: str = "amazon.in") -> int | Non
 
 
 async def _ensure_authenticated(page, domain: str) -> None:
-    await page.goto(f"https://www.{domain}/", wait_until="domcontentloaded", timeout=45000)
+    response = await page.goto(f"https://www.{domain}/", wait_until="domcontentloaded", timeout=45000)
     await page.wait_for_timeout(1200)
+    if response is not None and response.status >= 400:
+        raise AmazonBrowserError(f"Amazon home page returned HTTP {response.status}. No cart action was attempted.")
     if not _on_amazon(page, domain):
         raise AmazonBrowserError("Amazon opened an unexpected destination. No cart action was attempted.")
     if await _challenge_present(page):
         logger.warning("Amazon authentication: sign-in or verification required.")
-        raise AmazonBrowserError(
+        raise AmazonAuthenticationRequired(
             "Amazon is requesting sign-in or verification. No cart action was attempted."
         )
 
@@ -133,13 +143,17 @@ async def _ensure_authenticated(page, domain: str) -> None:
     # Recheck even when the home-page header says sign in. The header can be
     # stale or include a sign-in link for a different account. A read-only
     # account page is safe; no cart mutation occurs until sign-in is confirmed.
-    await page.goto(f"https://www.{domain}/gp/your-account", wait_until="domcontentloaded", timeout=45000)
+    response = await page.goto(f"https://www.{domain}/gp/css/homepage.html", wait_until="domcontentloaded", timeout=20000)
     await page.wait_for_timeout(1000)
+    if response is not None and response.status >= 400:
+        if response.status == 404:
+            raise AmazonAuthenticationRequired("Amazon account page was not found. Login state is unconfirmed.")
+        raise AmazonBrowserError(f"Amazon account page returned HTTP {response.status}. No cart action was attempted.")
     if not _on_amazon(page, domain):
         raise AmazonBrowserError("Amazon account check opened an unexpected destination. No cart action was attempted.")
     if await _challenge_present(page):
         logger.warning("Amazon authentication: account page requested sign-in or verification; home_header=%s", state)
-        raise AmazonBrowserError(
+        raise AmazonAuthenticationRequired(
             "Amazon requested sign-in or verification when the saved session opened the account page. "
             "No cart action was attempted. Use the profile check/refresh utility."
         )
@@ -149,11 +163,11 @@ async def _ensure_authenticated(page, domain: str) -> None:
         return
     logger.warning("Amazon authentication not confirmed: home_header=%s account_header=%s", state, account_state)
     if account_state == "signed_out":
-        raise AmazonBrowserError(
+        raise AmazonAuthenticationRequired(
             "Amazon shows a sign-in prompt in the restored Browserless session. "
             "No cart action was attempted. Use the profile check/refresh utility."
         )
-    raise AmazonBrowserError(
+    raise AmazonAuthenticationRequired(
         "Amazon login could not be confirmed from the restored session. "
         "No cart action was attempted. Use the profile check/refresh utility."
     )
@@ -317,7 +331,22 @@ async def _verify_cart(page, items: list[dict], domain: str) -> list[dict]:
     return results
 
 
-async def add_approved_items_to_cart(items: list[dict], amazon_domain: str = "amazon.in") -> dict:
+async def add_approved_items_to_cart(
+    items: list[dict], amazon_domain: str = "amazon.in", *,
+    recover_auth=None, before_mutation=None,
+) -> dict:
+    """Serialize operations on the shared profile within this API worker."""
+    global _profile_busy
+    if _profile_busy:
+        raise AmazonBrowserError("The Amazon account is already preparing another cart. Wait for it to finish.")
+    _profile_busy = True
+    try:
+        return await _run_cart(items, amazon_domain, recover_auth, before_mutation)
+    finally:
+        _profile_busy = False
+
+
+async def _run_cart(items, amazon_domain, recover_auth, before_mutation) -> dict:
     """Add only supplied approved items, then verify ASINs and quantities in cart."""
     if not settings.browserless_api_key or not settings.browserless_profile:
         raise AmazonBrowserError(
@@ -339,6 +368,7 @@ async def add_approved_items_to_cart(items: list[dict], amazon_domain: str = "am
     outcomes: list[dict] = []
     try:
         async with async_playwright() as playwright:
+            started_at = time.monotonic()
             browser = await playwright.chromium.connect_over_cdp(_browserless_ws_url(), timeout=30000)
             try:
                 contexts = browser.contexts
@@ -357,8 +387,33 @@ async def add_approved_items_to_cart(items: list[dict], amazon_domain: str = "am
                     len(contexts), len(context.pages),
                 )
 
-                logger.info("Browserless restored Amazon cookie count=%s", await _profile_cookie_count(context, amazon_domain))
-                await _ensure_authenticated(page, amazon_domain)
+                cookie_count = await _profile_cookie_count(context, amazon_domain)
+                logger.info("Browserless restored Amazon cookie count=%s", cookie_count)
+                refreshed = None
+                try:
+                    await _ensure_authenticated(page, amazon_domain)
+                except AmazonAuthenticationRequired as exc:
+                    if recover_auth is None:
+                        raise
+                    if not _on_amazon(page, amazon_domain):
+                        raise AmazonBrowserError("Amazon opened an unexpected destination. No cart action was attempted.")
+                    # Keep the original CDP session open while the administrator
+                    # completes login. A fresh browser would lose the very state
+                    # the administrator just established.
+                    await recover_auth(context, page, amazon_domain, cookie_count, str(exc), started_at)
+                    await _ensure_authenticated(page, amazon_domain)
+                    # The manual handoff tells the administrator this dedicated
+                    # Amazon profile will be refreshed only after confirmed login.
+                    try:
+                        cdp = await context.new_cdp_session(page)
+                        saved = await cdp.send("Browserless.refreshProfile", {"name": settings.browserless_profile.strip()})
+                        refreshed = bool(saved.get("ok"))
+                    except Exception:
+                        refreshed = False
+                    if not refreshed:
+                        logger.warning("Amazon session authenticated; profile refresh unavailable. Continuing in the same session.")
+                if before_mutation is not None:
+                    await before_mutation()
 
                 # Inspect first: a retry must not add the same quantity again,
                 # and we must not overwrite existing items with other quantities.
@@ -407,6 +462,7 @@ async def add_approved_items_to_cart(items: list[dict], amazon_domain: str = "am
                     "selected_items": outcomes,
                     "verified_count": verified_count,
                     "requested_count": len(items),
+                    "profile_refreshed": refreshed,
                     "message": (
                         "All requested Amazon items and quantities were verified in the saved account cart. Review the cart and complete checkout manually."
                         if all_verified else

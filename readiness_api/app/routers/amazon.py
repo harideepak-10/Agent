@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import asyncio
+import math
+import re
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ..db import get_db
+from ..db import SessionLocal, get_db
 from ..deps import get_pr, anyone, staff
-from ..models import PRStatus, PurchaseRequest, User
+from ..models import PRStatus, PurchaseRequest, Role, User
 from ..services.amazon_discovery import discover, build_cart_url
 from ..services.amazon_browser import add_approved_items_to_cart, AmazonBrowserError
+from ..services import amazon_cart_jobs
+from ..config import settings
 
 router = APIRouter(tags=["Amazon purchasing"], dependencies=[Depends(anyone)])
 
@@ -94,6 +99,109 @@ async def amazon_cart_link(body: CartIn, pr: PurchaseRequest = Depends(get_pr), 
     except AmazonBrowserError as exc:
         raise HTTPException(502, str(exc)) from exc
     return result
+
+
+def _strict_cart_selection(pr: PurchaseRequest, items: list[dict]) -> list[dict]:
+    """Re-check approved quantities and exact product URLs, including after manual login."""
+    _approved_online_request(pr)
+    lines = {}
+    for line in pr.lines:
+        if "amazon" in str(line.buy_store or "").casefold() or (urlparse(str(line.buy_url or "")).hostname or "") in ("amazon.in", "www.amazon.in"):
+            key = line.name.strip().casefold()
+            lines.setdefault(key, []).append(line)
+    selected, seen_names, seen_asins = [], set(), set()
+    for item in items:
+        key = str(item["item_name"]).strip().casefold()
+        asin = str(item["asin"]).upper()
+        if key in seen_names or asin in seen_asins:
+            raise HTTPException(422, "Each approved item and Amazon listing can be selected only once.")
+        matching = lines.get(key, [])
+        if len(matching) != 1:
+            raise HTTPException(422, "Selected item does not identify a unique approved Amazon line.")
+        approved_qty = float(matching[0].qty or 0)
+        if not math.isfinite(approved_qty) or approved_qty < 1 or not approved_qty.is_integer() or approved_qty != int(item["quantity"]):
+            raise HTTPException(422, "The selected quantity no longer matches the approved whole-unit quantity.")
+        parsed = urlparse(str(item["product_url"]))
+        if (parsed.scheme != "https" or parsed.hostname not in ("amazon.in", "www.amazon.in")
+                or not re.fullmatch(r"[A-Z0-9]{10}", asin)
+                or not re.search(rf"/(?:dp|gp/product)/{asin}(?:/|$)", parsed.path)):
+            raise HTTPException(422, "Only matching Amazon.in product URLs are allowed.")
+        seen_names.add(key)
+        seen_asins.add(asin)
+        selected.append({"item_name": matching[0].name, "asin": asin,
+                         "product_url": f"https://www.amazon.in/dp/{asin}", "quantity": int(approved_qty)})
+    return selected
+
+
+def _can_recover_amazon(user: User) -> bool:
+    # A Live URL exposes the remote purchasing account itself, not just cart
+    # results. Restrict it to the designated admin, never to managers/API keys.
+    permitted_email = settings.browserless_live_login_email.strip().casefold()
+    return bool(permitted_email and user.id and user.role == Role.admin and user.email.strip().casefold() == permitted_email)
+
+
+@router.post("/purchase-requests/{request_id}/amazon/cart-session")
+async def start_amazon_cart_session(body: CartIn, response: Response,
+                                    pr: PurchaseRequest = Depends(get_pr), user: User = Depends(staff)):
+    selected = _strict_cart_selection(pr, [item.model_dump() for item in body.items])
+    owner, request_id = user.id, pr.id
+    allow_handoff = _can_recover_amazon(user)
+
+    def revalidate():
+        # No request-scoped ORM session is retained by the background job.
+        with SessionLocal() as db:
+            fresh_user = db.get(User, owner) if owner else None
+            if owner and (not fresh_user or not fresh_user.active or fresh_user.role not in (Role.admin, Role.manager)):
+                raise AmazonBrowserError("Your account no longer has purchasing access. No cart action was attempted.")
+            if allow_handoff and (not fresh_user or not _can_recover_amazon(fresh_user)):
+                raise AmazonBrowserError("Manual Amazon session permission changed. No cart action was attempted.")
+            fresh_pr = db.get(PurchaseRequest, request_id)
+            if not fresh_pr:
+                raise AmazonBrowserError("The purchase request no longer exists. No cart action was attempted.")
+            try:
+                _strict_cart_selection(fresh_pr, selected)
+            except HTTPException:
+                raise AmazonBrowserError("The approved buying plan changed during cart preparation. Review it and try again.") from None
+
+    async def before_mutation():
+        await asyncio.to_thread(revalidate)
+
+    try:
+        job = amazon_cart_jobs.start(owner, request_id, selected, allow_handoff=allow_handoff, before_mutation=before_mutation)
+    except AmazonBrowserError as exc:
+        raise HTTPException(409, str(exc)) from None
+    response.headers["Cache-Control"] = "no-store"
+    data = job.public()
+    if data["live_url"] and not allow_handoff:
+        data["live_url"] = None
+        data["message"] = "Only the designated purchasing administrator may open the private Amazon sign-in session."
+    return data
+
+
+@router.get("/purchase-requests/{request_id}/amazon/cart-session/{job_id}")
+async def amazon_cart_session_status(request_id: int, job_id: str, response: Response, user: User = Depends(staff)):
+    job = amazon_cart_jobs.lookup(job_id, user.id, request_id)
+    if not job:
+        raise HTTPException(404, "This cart session expired or is unavailable. Review the cart before retrying.")
+    response.headers["Cache-Control"] = "no-store"
+    data = job.public()
+    if data["live_url"] and not _can_recover_amazon(user):
+        data["live_url"] = None
+        data["message"] = "Only the designated purchasing administrator may open the private Amazon sign-in session."
+    return data
+
+
+@router.post("/purchase-requests/{request_id}/amazon/cart-session/{job_id}/cancel")
+async def cancel_amazon_cart_session(request_id: int, job_id: str, response: Response, user: User = Depends(staff)):
+    job = amazon_cart_jobs.lookup(job_id, user.id, request_id)
+    if not job:
+        raise HTTPException(404, "Cart session not found.")
+    try:
+        amazon_cart_jobs.cancel(job)
+    except AmazonBrowserError as exc:
+        raise HTTPException(409, str(exc)) from None
+    response.headers["Cache-Control"] = "no-store"
+    return job.public()
 
 
 @router.post("/purchase-requests/{request_id}/amazon/prepare-cart", dependencies=[Depends(staff)])
