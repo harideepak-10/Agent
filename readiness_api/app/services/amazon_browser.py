@@ -204,12 +204,18 @@ async def _safe_login_control(page, control, domain: str, *, identifier_step=Fal
     }""")
     # The unified claim collector accepts only the identifier. Never submit
     # the configured password to that endpoint or to an account creation form.
-    allowed = ("/ap/signin", "/ax/claim") if identifier_step else ("/ap/signin",)
+    allowed = ("/ap/signin", "/ax/claim") if identifier_step else ("/ap/signin", "/ax/get")
     if not form:
         return False
     action = urljoin(page.url, str(form.get("action", "")))
-    return bool(str(form.get("method", "")).lower() == "post"
-                and _safe_auth_url(action, domain, allowed))
+    method_post = str(form.get("method", "")).lower() == "post"
+    accepted = method_post and _safe_auth_url(action, domain, allowed)
+    if not accepted:
+        # Record only a safe classification, not URLs, query strings or form data.
+        path = urlparse(action).path.rstrip("/")
+        route = path if path in ("/ap/signin", "/ax/claim", "/ax/get", "/ap/register") else "unrecognized"
+        logger.info("Amazon authentication form rejected: route=%s post=%s", route, method_post)
+    return bool(accepted)
 
 
 async def _submit_login_step(page, field, buttons, value, domain: str, *, button_label: str) -> None:
