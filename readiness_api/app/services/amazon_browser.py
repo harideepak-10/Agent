@@ -410,6 +410,54 @@ async def _ensure_authenticated(page, domain: str) -> None:
     )
 
 
+async def _visible_stock_limit(page) -> int | None:
+    """Use only the current listing's visible inventory notice; unknown is not zero."""
+    try:
+        availability = page.locator("#availability").first
+        if not await availability.count() or not await availability.is_visible():
+            return None
+        message = " ".join((await availability.inner_text(timeout=3000)).split()).casefold()
+        match = re.search(r"\bonly\s+([0-9]+)\s+left\s+in\s+stock\b", message)
+        if match:
+            return int(match.group(1))
+        if re.search(r"\b(?:currently unavailable|temporarily out of stock|out of stock)\b", message):
+            return 0
+    except Exception:
+        pass
+    return None
+
+
+def _merge_cart_verification(attempt: dict, verified: dict) -> dict:
+    """Preserve the approved quantity, stock evidence, and verified shortfall."""
+    result = {**attempt, **verified}
+    requested = int(result["quantity"])
+    # Final cart observation is authoritative; never carry a stale quantity
+    # forward if the item disappeared or could not be read.
+    actual = verified.get("cart_quantity")
+    result["cart_quantity"] = actual
+    result.pop("remaining_quantity", None)
+    if not isinstance(actual, int) or actual < 0:
+        return result
+    if (verified["status"] == "QUANTITY_MISMATCH" and 0 < actual < requested
+            and actual <= attempt.get("attempted_quantity", requested)):
+        result["status"] = "PARTIALLY_VERIFIED_IN_CART"
+        result["remaining_quantity"] = requested - actual
+        stock = result.get("available_stock")
+        if stock is not None and stock < requested:
+            detail = f"Amazon reported only {stock} unit(s) in stock. "
+        elif result.get("offered_quantity") is not None:
+            detail = f"Amazon offered quantity {result['offered_quantity']} within the approved request. "
+        else:
+            detail = ""
+        result["message"] = (f"{detail}Verified {actual} of {requested} requested units in the cart. "
+                             f"{requested - actual} unit(s) still needed.")
+        if "attempted_quantity" not in attempt:
+            result["message"] += " Existing cart quantity retained; no duplicate units were added."
+    elif verified["status"] == "VERIFIED_IN_CART":
+        result["remaining_quantity"] = 0
+    return result
+
+
 async def _add_one(page, item: dict, domain: str) -> dict:
     asin = str(item["asin"]).upper()
     product_url = str(item["product_url"])
@@ -439,30 +487,59 @@ async def _add_one(page, item: dict, domain: str) -> dict:
             "status": "MANUAL_REVIEW", "message": "Amazon redirected away from the selected product. No item was added.",
         }
 
-    quantity_select = page.locator("#quantity")
-    try:
-        if await quantity_select.count() and await quantity_select.first.is_visible():
-            await quantity_select.first.select_option(str(quantity), timeout=5000)
-        elif quantity > 1:
-            return {
-                "asin": asin, "item_name": item["item_name"], "quantity": quantity,
-                "status": "MANUAL_REVIEW",
-                "message": "Amazon did not expose a quantity selector; item was not added.",
-            }
-    except Exception:
-        return {
-            "asin": asin, "item_name": item["item_name"], "quantity": quantity,
-            "status": "MANUAL_REVIEW",
-            "message": "Could not select the requested quantity; item was not added.",
-        }
-
     add_button = page.locator("#add-to-cart-button")
+    stock = await _visible_stock_limit(page)
+    base = {"asin": asin, "item_name": item["item_name"], "quantity": quantity}
+    if stock is not None:
+        base["available_stock"] = stock
+    if stock == 0:
+        return {**base, "status": "OUT_OF_STOCK", "remaining_quantity": quantity,
+                "message": "Amazon shows this listing is out of stock. No units were added."}
     if not await add_button.count() or not await add_button.first.is_visible():
-        return {
-            "asin": asin, "item_name": item["item_name"], "quantity": quantity,
-            "status": "UNAVAILABLE_OR_REVIEW",
-            "message": "Amazon did not show an Add to Cart button.",
-        }
+        return {**base, "status": "UNAVAILABLE_OR_REVIEW",
+                "message": "Amazon did not show an Add to Cart button. No units were added."}
+
+    target = min(quantity, stock) if stock is not None else quantity
+    # Amazon can omit the selector when only a single unit is available.
+    # Read the real available options and never submit a quantity Amazon does
+    # not offer. No forced clicks, hidden field mutation, or guessed stock.
+    try:
+        quantity_select = page.locator("#quantity")
+        if await quantity_select.count():
+            control = quantity_select.first
+            options = await control.evaluate("""el => el.tagName === 'SELECT' && !el.disabled
+                ? Array.from(el.options).filter(o => !o.disabled && !(o.parentElement?.tagName === 'OPTGROUP' && o.parentElement.disabled))
+                    .map(o => o.value) : null""")
+            current = await control.input_value(timeout=3000)
+            if options is None:
+                # A fixed one-unit control is fine when the requested or
+                # explicitly stocked quantity is one; never edit a hidden input.
+                if target != 1 or str(current) != "1":
+                    raise ValueError("Unrecognized or disabled quantity control")
+            else:
+                offered = sorted({int(v) for v in options if str(v).isdigit() and 1 <= int(v) <= target})
+                if not offered:
+                    return {**base, "status": "MANUAL_REVIEW",
+                            "message": "Amazon did not offer any quantity within the approved request. No units were added."}
+                target = offered[-1]
+                if str(current) != str(target):
+                    # Standard native selection only, then read back the actual choice.
+                    await control.select_option(str(target), timeout=5000)
+                    if str(await control.input_value(timeout=3000)) != str(target):
+                        raise ValueError("Quantity could not be confirmed")
+        elif target != 1:
+            return {**base, "status": "MANUAL_REVIEW",
+                    "message": "Amazon did not expose a quantity selector or confirm one available unit. No units were added."}
+        # With no selector the ordinary Add to Cart button adds one unit.
+        # We use it only for a one-unit request or an explicit one-unit stock limit.
+    except Exception as exc:
+        logger.info("Amazon quantity selection failed (%s) for approved listing %s.", type(exc).__name__, asin)
+        return {**base, "status": "MANUAL_REVIEW",
+                "message": "Could not safely select an available quantity; item was not added."}
+
+    base["attempted_quantity"] = target
+    if target < quantity and stock is None:
+        base["offered_quantity"] = target
 
     try:
         if not await add_button.first.is_enabled(timeout=5000):
@@ -472,21 +549,18 @@ async def _add_one(page, item: dict, domain: str) -> dict:
     except Exception as exc:
         logger.warning("Amazon Add to Cart action failed: %s", type(exc).__name__)
         return {
-            "asin": asin, "item_name": item["item_name"], "quantity": quantity,
-            "status": "ADD_FAILED",
+            **base, "status": "ADD_FAILED",
             "message": "Add to Cart could not be confirmed. Review the actual cart before retrying.",
         }
 
     if await _challenge_present(page):
         return {
-            "asin": asin, "item_name": item["item_name"], "quantity": quantity,
-            "status": "MANUAL_ACTION_REQUIRED",
+            **base, "status": "MANUAL_ACTION_REQUIRED",
             "message": "Amazon requested verification after the add action. Review the cart before retrying.",
         }
 
     return {
-        "asin": asin, "item_name": item["item_name"], "quantity": quantity,
-        "status": "ADD_ATTEMPTED",
+        **base, "status": "ADD_ATTEMPTED",
         "message": "Add to Cart was clicked; cart verification is pending.",
     }
 
@@ -683,44 +757,62 @@ async def _run_cart(items, amazon_domain, recover_auth, before_mutation, on_auth
                         outcomes.append(existing_item)
                         continue
                     if existing_item["status"] != "NOT_VERIFIED":
-                        outcomes.append(existing_item)
-                        stopped = True
+                        inspected = _merge_cart_verification(existing_item, existing_item)
+                        outcomes.append(inspected)
+                        if inspected["status"] != "PARTIALLY_VERIFIED_IN_CART":
+                            stopped = True
                         continue
                     result = await _add_one(page, item, amazon_domain)
                     outcomes.append(result)
-                    if result["status"] != "ADD_ATTEMPTED":
+                    if result["status"] not in ("ADD_ATTEMPTED", "OUT_OF_STOCK", "UNAVAILABLE_OR_REVIEW"):
                         stopped = True
 
                 # Never navigate past a security challenge to inspect the cart.
                 if not any(item["status"] == "MANUAL_ACTION_REQUIRED" for item in outcomes) and not await _challenge_present(page):
-                    attempted = [item for item in outcomes if item["status"] in ("ADD_ATTEMPTED", "VERIFIED_IN_CART")]
+                    attempted = [item for item in outcomes if item["status"] in (
+                        "ADD_ATTEMPTED", "VERIFIED_IN_CART", "PARTIALLY_VERIFIED_IN_CART")]
                     if attempted:
                         verified = await _verify_cart(page, attempted, amazon_domain)
                         by_asin = {item["asin"]: item for item in verified}
-                        outcomes = [by_asin.get(item["asin"], item) for item in outcomes]
+                        outcomes = [_merge_cart_verification(item, by_asin[item["asin"]])
+                                    if item["asin"] in by_asin else item for item in outcomes]
                 else:
                     outcomes = [
-                        {**item, "status": "MANUAL_ACTION_REQUIRED",
+                        {**item, "status": "MANUAL_ACTION_REQUIRED", "cart_quantity": None, "remaining_quantity": None,
                          "message": "Amazon requested verification; confirm the actual cart manually."}
-                        if item["status"] in ("ADD_ATTEMPTED", "VERIFIED_IN_CART") else item
+                        if item["status"] in ("ADD_ATTEMPTED", "VERIFIED_IN_CART", "PARTIALLY_VERIFIED_IN_CART") else item
                         for item in outcomes
                     ]
 
                 verified_count = sum(item["status"] == "VERIFIED_IN_CART" for item in outcomes)
+                partial_count = sum(item["status"] == "PARTIALLY_VERIFIED_IN_CART" for item in outcomes)
                 all_verified = verified_count == len(items)
+                cart_present = verified_count + partial_count > 0
+                verified_units = sum(
+                    int(item.get("cart_quantity") or 0) for item in outcomes
+                    if item["status"] in ("VERIFIED_IN_CART", "PARTIALLY_VERIFIED_IN_CART")
+                )
+                requested_units = sum(int(item["quantity"]) for item in items)
+                if all_verified:
+                    message = "All requested Amazon items and quantities were verified in the saved account cart. Review the cart and complete checkout manually."
+                elif cart_present:
+                    message = (f"Verified {verified_units} of {requested_units} requested units in the Amazon cart. "
+                               f"{max(0, requested_units - verified_units)} unit(s) still need to be sourced or verified. "
+                               "Review each item; no checkout or payment was performed.")
+                else:
+                    message = "No selected units could be verified in the cart. Review the item results; no checkout or payment was performed."
                 return {
                     "status": "CART_VERIFIED" if all_verified else "PARTIAL_OR_REVIEW_REQUIRED",
                     "marketplace": amazon_domain,
-                    "cart_url": f"https://www.{amazon_domain}/gp/cart/view.html" if verified_count else None,
+                    "cart_url": f"https://www.{amazon_domain}/gp/cart/view.html" if cart_present else None,
                     "selected_items": outcomes,
                     "verified_count": verified_count,
+                    "partial_count": partial_count,
                     "requested_count": len(items),
+                    "verified_units": verified_units,
+                    "requested_units": requested_units,
                     "profile_refreshed": refreshed,
-                    "message": (
-                        "All requested Amazon items and quantities were verified in the saved account cart. Review the cart and complete checkout manually."
-                        if all_verified else
-                        "Some or all items could not be verified in the cart. Review the item results; no checkout or payment was performed."
-                    ),
+                    "message": message,
                 }
             finally:
                 try:
