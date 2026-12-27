@@ -169,6 +169,38 @@ class LoginTests(unittest.IsolatedAsyncioTestCase):
         page.submit_button.click.assert_awaited_once()
         verify.assert_awaited_once()
 
+    async def test_normal_password_form_on_other_first_party_auth_page(self):
+        page = Page()
+        async def collect_identifier(**kwargs):
+            page.url, page.stage = HOME + "ax/password", "password"
+        page.continue_button.click = AsyncMock(side_effect=collect_identifier)
+        with patch.object(service, "_ensure_authenticated", AsyncMock()) as verify:
+            await service._automatic_login(page, "amazon.in")
+        page.pw.fill.assert_awaited_once()
+        verify.assert_awaited_once()
+
+    async def test_declared_normal_password_action_can_use_first_party_auth_route(self):
+        page = Page()
+        async def collect_identifier(**kwargs):
+            page.url, page.stage = HOME + "ax/password", "password"
+        page.continue_button.click = AsyncMock(side_effect=collect_identifier)
+        for control in (page.pw, page.submit_button):
+            control.form = {"action": HOME + "ax/password", "method": "post", "normalPasswordForm": True}
+        with patch.object(service, "_ensure_authenticated", AsyncMock()):
+            await service._automatic_login(page, "amazon.in")
+        page.pw.fill.assert_awaited_once()
+
+    async def test_normal_password_action_cannot_override_challenge_or_offsite_rejection(self):
+        for action in (HOME + "ap/cvf/verify", HOME + "ax/claim", HOME + "ap/register",
+                       "https://www.amazon.in.evil.invalid/ax/password"):
+            page = Page()
+            for control in (page.pw, page.submit_button):
+                control.form = {"action": action, "method": "post", "normalPasswordForm": True}
+            with self.assertRaises(service.AmazonAuthenticationRequired):
+                await service._automatic_login(page, "amazon.in")
+            self.assertEqual([call.args[0] for call in page.pw.fill.await_args_list], [""])
+            page.submit_button.click.assert_not_awaited()
+
     async def test_accessible_continue_becomes_enabled_after_email(self):
         page = Page()
         page.get_by_role = lambda role, name, exact: page.continue_button if name == "Continue" else page.submit_button
