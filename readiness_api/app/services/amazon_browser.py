@@ -6,6 +6,7 @@ CAPTCHA, or other Amazon security challenges.
 from __future__ import annotations
 
 import logging
+import re
 from urllib.parse import quote, urlparse
 
 from ..config import settings
@@ -54,8 +55,8 @@ async def _visible(page, selector: str) -> bool:
 
 async def _challenge_present(page) -> bool:
     """Only treat visible challenge controls or challenge URLs as a challenge."""
-    url = (page.url or "").lower()
-    if any(part in url for part in ("/ap/signin", "/errors/validatecaptcha", "/captcha")):
+    path = urlparse(page.url or "").path.lower()
+    if path.startswith("/ap/") or any(part in path for part in ("/errors/validatecaptcha", "/captcha", "/robot-check")):
         return True
 
     challenge_selectors = (
@@ -63,6 +64,8 @@ async def _challenge_present(page) -> bool:
         "form[action*='validateCaptcha']",
         "input[name='cvf_captcha_input']",
         "#ap_email",
+        "#ap_password",
+        "#auth-mfa-otpcode",
     )
     for selector in challenge_selectors:
         if await _visible(page, selector):
@@ -71,98 +74,88 @@ async def _challenge_present(page) -> bool:
 
 
 async def _account_label(page) -> str:
-    try:
-        return (await page.locator("#nav-link-accountList").inner_text(timeout=4000)).strip()
-    except Exception:
-        return ""
+    # Prefer the actual greeting, not the enclosing menu which may also contain
+    # unrelated sign-in links (e.g. switch accounts). Ignore hidden elements.
+    for selector in ("#nav-link-accountList-nav-line-1", "#nav-link-accountList"):
+        try:
+            locator = page.locator(selector).first
+            if await locator.count() and await locator.is_visible():
+                label = (await locator.inner_text(timeout=4000)).strip()
+                if label:
+                    return label
+        except Exception:
+            continue
+    return ""
 
 
 def _classify_account_label(label: str) -> str:
-    """Return signed_in, signed_out, or unknown; missing text is NOT signed out."""
+    """A named greeting is positive evidence; 'Hello, sign in' is not."""
     normalized = " ".join((label or "").casefold().split())
-    if not normalized:
-        return "unknown"
-    if "sign in" in normalized or "hello, sign" in normalized:
+    if re.search(r"\bsign[ -]?in\b", normalized):
         return "signed_out"
-    if "hello" in normalized:
-        return "signed_in"
+    if re.match(r"^hello[, ]+\S", normalized):
+        greeting = re.sub(r"^hello[, ]+", "", normalized)
+        greeting = re.sub(r"\s*account\s*&\s*lists.*$", "", greeting).strip()
+        if greeting and greeting not in {"guest", "customer", "there"}:
+            return "signed_in"
     return "unknown"
+
+
+def _on_amazon(page, domain: str) -> bool:
+    url = urlparse(page.url or "")
+    return url.scheme == "https" and url.hostname in (domain, f"www.{domain}")
+
+
+async def _profile_cookie_count(context, domain: str = "amazon.in") -> int | None:
+    """Count only; never log or return any cookie names or values."""
+    try:
+        return len(await context.cookies([f"https://www.{domain}/"]))
+    except Exception:
+        return None
 
 
 async def _ensure_authenticated(page, domain: str) -> None:
     await page.goto(f"https://www.{domain}/", wait_until="domcontentloaded", timeout=45000)
     await page.wait_for_timeout(1200)
-
+    if not _on_amazon(page, domain):
+        raise AmazonBrowserError("Amazon opened an unexpected destination. No cart action was attempted.")
     if await _challenge_present(page):
+        logger.warning("Amazon authentication: sign-in or verification required.")
         raise AmazonBrowserError(
-            "Amazon is requesting sign-in or verification. Complete it manually in the Browserless "
-            "profile, save the profile again, and retry."
+            "Amazon is requesting sign-in or verification. No cart action was attempted."
         )
 
-    label = await _account_label(page)
-    state = _classify_account_label(label)
+    state = _classify_account_label(await _account_label(page))
     if state == "signed_in":
-        logger.info("Amazon profile authentication check passed (account greeting visible).")
+        logger.info("Amazon authentication: named account greeting confirmed.")
         return
-    if state == "signed_out":
-        logger.warning("Amazon profile authentication check failed (sign-in prompt visible).")
-        raise AmazonBrowserError(
-            "The saved Amazon profile is signed out. Sign in to Amazon.in in the Browserless "
-            "profile, save it again, and retry."
-        )
 
-    # A missing/changed header selector is inconclusive. Check Amazon's account page
-    # rather than incorrectly declaring the profile signed out.
+    # Recheck even when the home-page header says sign in. The header can be
+    # stale or include a sign-in link for a different account. A read-only
+    # account page is safe; no cart mutation occurs until sign-in is confirmed.
     await page.goto(f"https://www.{domain}/gp/your-account", wait_until="domcontentloaded", timeout=45000)
     await page.wait_for_timeout(1000)
+    if not _on_amazon(page, domain):
+        raise AmazonBrowserError("Amazon account check opened an unexpected destination. No cart action was attempted.")
     if await _challenge_present(page):
+        logger.warning("Amazon authentication: account page requested sign-in or verification; home_header=%s", state)
         raise AmazonBrowserError(
-            "Amazon requires sign-in or verification before the saved profile can be used. "
-            "Complete it manually and refresh the Browserless profile."
+            "Amazon requested sign-in or verification when the saved session opened the account page. "
+            "No cart action was attempted. Use the profile check/refresh utility."
         )
-
-    final_url = (page.url or "").lower()
-    title = ""
-    try:
-        title = (await page.title())[:120]
-    except Exception:
-        pass
-
-    if "/ap/signin" in final_url or "/ap/cvf" in final_url:
-        logger.warning("Amazon authentication check reached a sign-in route.")
-        raise AmazonBrowserError(
-            "The saved Amazon profile is not authenticated. Sign in to Amazon.in in Browserless, "
-            "save the profile, and retry."
-        )
-
-    # Positive evidence only: account page marker plus a meaningful account heading.
-    account_markers = ("#yourAccount", "#account", "div.a-box-group")
-    marker_visible = False
-    for selector in account_markers:
-        if await _visible(page, selector):
-            marker_visible = True
-            break
-
-    heading_text = ""
-    try:
-        heading_text = (await page.locator("h1").first.inner_text(timeout=2000)).casefold()
-    except Exception:
-        pass
-
-    if marker_visible and ("your account" in heading_text or "your orders" in heading_text):
-        logger.info("Amazon profile authentication check passed (account page visible).")
+    account_state = _classify_account_label(await _account_label(page))
+    if account_state == "signed_in":
+        logger.info("Amazon authentication: named greeting confirmed on account page.")
         return
-
-    # Do not log the account label: it can contain the user's name.
-    logger.warning(
-        "Amazon authentication state inconclusive: url_path=%s title=%r account_label_present=%s",
-        urlparse(page.url or "").path[:120],
-        title,
-        bool(label),
-    )
+    logger.warning("Amazon authentication not confirmed: home_header=%s account_header=%s", state, account_state)
+    if account_state == "signed_out":
+        raise AmazonBrowserError(
+            "Amazon shows a sign-in prompt in the restored Browserless session. "
+            "No cart action was attempted. Use the profile check/refresh utility."
+        )
     raise AmazonBrowserError(
-        "Amazon's login state could not be confirmed. No cart action was attempted. "
-        "Open the Browserless amazon-in profile, confirm Amazon.in is signed in, save the profile, and retry."
+        "Amazon login could not be confirmed from the restored session. "
+        "No cart action was attempted. Use the profile check/refresh utility."
     )
 
 
@@ -174,17 +167,25 @@ async def _add_one(page, item: dict, domain: str) -> dict:
 
     if parsed.scheme != "https" or parsed.hostname not in (domain, f"www.{domain}"):
         raise AmazonBrowserError(f"Refusing non-{domain} product URL for ASIN {asin}.")
-    if f"/dp/{asin}" not in parsed.path and f"/gp/product/{asin}" not in parsed.path:
+    if not re.search(rf"/(?:dp|gp/product)/{re.escape(asin)}(?:/|$)", parsed.path):
         raise AmazonBrowserError(f"Product URL does not match ASIN {asin}.")
 
     await page.goto(product_url, wait_until="domcontentloaded", timeout=45000)
     await page.wait_for_timeout(1200)
 
-    if await _challenge_present(page):
+    if await _challenge_present(page) or _classify_account_label(await _account_label(page)) == "signed_out":
         return {
             "asin": asin, "item_name": item["item_name"], "quantity": quantity,
             "status": "MANUAL_ACTION_REQUIRED",
             "message": "Amazon is requesting sign-in or verification. Complete it manually, then retry.",
+        }
+
+    if not _on_amazon(page, domain) or not re.search(
+        rf"/(?:dp|gp/product)/{re.escape(asin)}(?:/|$)", urlparse(page.url or "").path
+    ):
+        return {
+            "asin": asin, "item_name": item["item_name"], "quantity": quantity,
+            "status": "MANUAL_REVIEW", "message": "Amazon redirected away from the selected product. No item was added.",
         }
 
     quantity_select = page.locator("#quantity")
@@ -218,10 +219,18 @@ async def _add_one(page, item: dict, domain: str) -> dict:
         await add_button.first.click(timeout=10000)
         await page.wait_for_timeout(1800)
     except Exception as exc:
+        logger.warning("Amazon Add to Cart action failed: %s", type(exc).__name__)
         return {
             "asin": asin, "item_name": item["item_name"], "quantity": quantity,
             "status": "ADD_FAILED",
-            "message": f"Could not click Add to Cart: {str(exc)[:240]}",
+            "message": "Add to Cart could not be confirmed. Review the actual cart before retrying.",
+        }
+
+    if await _challenge_present(page):
+        return {
+            "asin": asin, "item_name": item["item_name"], "quantity": quantity,
+            "status": "MANUAL_ACTION_REQUIRED",
+            "message": "Amazon requested verification after the add action. Review the cart before retrying.",
         }
 
     return {
@@ -235,25 +244,39 @@ async def _verify_cart(page, items: list[dict], domain: str) -> list[dict]:
     await page.goto(f"https://www.{domain}/gp/cart/view.html", wait_until="domcontentloaded", timeout=45000)
     await page.wait_for_timeout(1200)
 
-    if await _challenge_present(page):
+    if await _challenge_present(page) or _classify_account_label(await _account_label(page)) == "signed_out":
         return [
             {
-                "asin": item["asin"], "item_name": item["item_name"], "quantity": item["quantity"],
+                "asin": str(item["asin"]).upper(), "item_name": item["item_name"], "quantity": item["quantity"],
                 "status": "MANUAL_ACTION_REQUIRED",
                 "message": "Amazon requires manual sign-in or verification before cart contents can be checked.",
             }
             for item in items
         ]
 
+    if not _on_amazon(page, domain) or urlparse(page.url or "").path != "/gp/cart/view.html":
+        raise AmazonBrowserError("Amazon redirected away from the cart. Cart contents could not be verified.")
+
+    if not any([await _visible(page, selector) for selector in (
+        "#sc-active-cart", "#sc-empty-cart"
+    )]):
+        raise AmazonBrowserError("Amazon cart layout could not be recognized. No further cart action was attempted.")
+
     results = []
     for item in items:
         asin = str(item["asin"]).upper()
-        row = page.locator(f"[data-asin='{asin}']")
+        row = page.locator(f"#sc-active-cart [data-asin='{asin}']:visible")
         try:
             count = await row.count()
         except Exception:
-            count = 0
+            raise AmazonBrowserError("Could not inspect the active Amazon cart row. No further cart action was attempted.") from None
 
+        if count > 1:
+            results.append({
+                "asin": asin, "item_name": item["item_name"], "quantity": item["quantity"],
+                "status": "PRESENT_QUANTITY_UNVERIFIED", "message": "Multiple matching active cart rows; review manually.",
+            })
+            continue
         if not count:
             results.append({
                 "asin": asin, "item_name": item["item_name"], "quantity": item["quantity"],
@@ -268,12 +291,9 @@ async def _verify_cart(page, items: list[dict], domain: str) -> list[dict]:
                 "select[name='quantity'], input[name='quantity'], input[data-a-id='quantity']"
             )
             if await qty_control.count():
-                tag = await qty_control.first.evaluate("el => el.tagName.toLowerCase()")
-                actual_qty = (
-                    await qty_control.first.input_value()
-                    if tag == "select"
-                    else await qty_control.first.get_attribute("value")
-                )
+                actual_qty = await qty_control.first.input_value(timeout=3000)
+            elif await row.first.locator(".a-dropdown-prompt:visible").count():
+                actual_qty = (await row.first.locator(".a-dropdown-prompt:visible").first.inner_text(timeout=3000)).strip()
         except Exception:
             actual_qty = None
 
@@ -309,6 +329,10 @@ async def add_approved_items_to_cart(items: list[dict], amazon_domain: str = "am
     if not items:
         raise AmazonBrowserError("No approved Amazon items were supplied.")
 
+    requested_asins = [str(item["asin"]).upper() for item in items]
+    if len(set(requested_asins)) != len(requested_asins):
+        raise AmazonBrowserError("The same Amazon listing was selected for multiple items. Review the combined quantity manually.")
+
     from playwright.async_api import async_playwright
 
     browser = None
@@ -316,64 +340,90 @@ async def add_approved_items_to_cart(items: list[dict], amazon_domain: str = "am
     try:
         async with async_playwright() as playwright:
             browser = await playwright.chromium.connect_over_cdp(_browserless_ws_url(), timeout=30000)
-            contexts = browser.contexts
-            if not contexts:
-                raise AmazonBrowserError(
-                    "Browserless connected but returned no default browser context. "
-                    "The saved profile could not be used."
+            try:
+                contexts = browser.contexts
+                if not contexts:
+                    raise AmazonBrowserError(
+                        "Browserless connected but returned no default browser context. "
+                        "The saved profile could not be used."
+                    )
+
+                # Critical: do not create a new context; Browserless hydrates the saved profile
+                # into the default context only.
+                context = contexts[0]
+                page = context.pages[0] if context.pages else await context.new_page()
+                logger.info(
+                    "Browserless CDP connected: default_context_count=%d existing_page_count=%d",
+                    len(contexts), len(context.pages),
                 )
 
-            # Critical: do not create a new context; Browserless hydrates the saved profile
-            # into the default context only.
-            context = contexts[0]
-            page = context.pages[0] if context.pages else await context.new_page()
-            logger.info(
-                "Browserless CDP connected: default_context_count=%d existing_page_count=%d",
-                len(contexts), len(context.pages),
-            )
+                logger.info("Browserless restored Amazon cookie count=%s", await _profile_cookie_count(context, amazon_domain))
+                await _ensure_authenticated(page, amazon_domain)
 
-            await _ensure_authenticated(page, amazon_domain)
+                # Inspect first: a retry must not add the same quantity again,
+                # and we must not overwrite existing items with other quantities.
+                existing = await _verify_cart(page, items, amazon_domain)
+                by_asin = {item["asin"]: item for item in existing}
+                stopped = False
+                for item in items:
+                    existing_item = by_asin[str(item["asin"]).upper()]
+                    if stopped:
+                        outcomes.append({**item, "status": "NOT_ATTEMPTED",
+                                         "message": "Stopped after a previous item needed review."})
+                        continue
+                    if existing_item["status"] == "VERIFIED_IN_CART":
+                        outcomes.append(existing_item)
+                        continue
+                    if existing_item["status"] != "NOT_VERIFIED":
+                        outcomes.append(existing_item)
+                        stopped = True
+                        continue
+                    result = await _add_one(page, item, amazon_domain)
+                    outcomes.append(result)
+                    if result["status"] != "ADD_ATTEMPTED":
+                        stopped = True
 
-            for item in items:
-                result = await _add_one(page, item, amazon_domain)
-                outcomes.append(result)
-                if result["status"] != "ADD_ATTEMPTED":
-                    break
+                # Never navigate past a security challenge to inspect the cart.
+                if not any(item["status"] == "MANUAL_ACTION_REQUIRED" for item in outcomes) and not await _challenge_present(page):
+                    attempted = [item for item in outcomes if item["status"] in ("ADD_ATTEMPTED", "VERIFIED_IN_CART")]
+                    if attempted:
+                        verified = await _verify_cart(page, attempted, amazon_domain)
+                        by_asin = {item["asin"]: item for item in verified}
+                        outcomes = [by_asin.get(item["asin"], item) for item in outcomes]
+                else:
+                    outcomes = [
+                        {**item, "status": "MANUAL_ACTION_REQUIRED",
+                         "message": "Amazon requested verification; confirm the actual cart manually."}
+                        if item["status"] in ("ADD_ATTEMPTED", "VERIFIED_IN_CART") else item
+                        for item in outcomes
+                    ]
 
-            attempted = [item for item in outcomes if item["status"] == "ADD_ATTEMPTED"]
-            if attempted:
-                verified = await _verify_cart(page, attempted, amazon_domain)
-                by_asin = {item["asin"]: item for item in verified}
-                outcomes = [by_asin.get(item["asin"], item) for item in outcomes]
-
-            verified_count = sum(item["status"] == "VERIFIED_IN_CART" for item in outcomes)
-            all_verified = verified_count == len(items)
-            return {
-                "status": "CART_VERIFIED" if all_verified else "PARTIAL_OR_REVIEW_REQUIRED",
-                "marketplace": amazon_domain,
-                "cart_url": f"https://www.{amazon_domain}/gp/cart/view.html" if verified_count else None,
-                "selected_items": outcomes,
-                "verified_count": verified_count,
-                "requested_count": len(items),
-                "message": (
-                    "All requested Amazon items were found in the cart. Review the cart and complete checkout manually."
-                    if all_verified else
-                    "Some or all items could not be verified in the cart. Review the item results; no checkout or payment was performed."
-                ),
-            }
+                verified_count = sum(item["status"] == "VERIFIED_IN_CART" for item in outcomes)
+                all_verified = verified_count == len(items)
+                return {
+                    "status": "CART_VERIFIED" if all_verified else "PARTIAL_OR_REVIEW_REQUIRED",
+                    "marketplace": amazon_domain,
+                    "cart_url": f"https://www.{amazon_domain}/gp/cart/view.html" if verified_count else None,
+                    "selected_items": outcomes,
+                    "verified_count": verified_count,
+                    "requested_count": len(items),
+                    "message": (
+                        "All requested Amazon items and quantities were verified in the saved account cart. Review the cart and complete checkout manually."
+                        if all_verified else
+                        "Some or all items could not be verified in the cart. Review the item results; no checkout or payment was performed."
+                    ),
+                }
+            finally:
+                try:
+                    await browser.close()
+                except Exception:
+                    logger.debug("Browserless browser close raised an exception.")
     except AmazonBrowserError:
         raise
     except Exception as exc:
         # Do not include the WebSocket URL, token, cookies, or profile contents in logs/errors.
-        logger.exception("Browserless Amazon cart automation failed (%s).", type(exc).__name__)
-        safe_message = str(exc).split("token=")[0][:300]
+        logger.warning("Browserless Amazon cart automation failed (%s).", type(exc).__name__)
         raise AmazonBrowserError(
             f"Browserless Amazon cart automation failed ({type(exc).__name__}). "
-            f"Check API logs for the diagnostic event. {safe_message}"
-        ) from exc
-    finally:
-        if browser is not None:
-            try:
-                await browser.close()
-            except Exception:
-                logger.debug("Browserless browser close raised an exception.", exc_info=True)
+            "Check API logs for the diagnostic event and review the cart before retrying."
+        ) from None
