@@ -145,6 +145,35 @@ class LoginTests(unittest.IsolatedAsyncioTestCase):
         page.pw.fill.assert_awaited_once()
         verify.assert_awaited_once()
 
+    async def test_live_unified_claim_auth_post_password(self):
+        page = Page()
+        page.email.form["action"] = "/ax/claim"
+        page.continue_button.form["action"] = "/ax/claim"
+        for control in (page.pw, page.submit_button):
+            control.form = {"action": "/ax/claim/auth", "method": "post", "normalPasswordForm": False}
+        async def collect_identifier(**kwargs):
+            page.url, page.stage = HOME + "ax/claim", "password"
+        page.continue_button.click = AsyncMock(side_effect=collect_identifier)
+        with patch.object(service, "_ensure_authenticated", AsyncMock()) as verify:
+            await service._automatic_login(page, "amazon.in")
+        page.pw.fill.assert_awaited_once_with("not-a-real-password", timeout=5000)
+        page.submit_button.click.assert_awaited_once()
+        verify.assert_awaited_once()
+
+    async def test_live_password_endpoint_rejects_offsite_or_get(self):
+        for action, method in (
+            ("https://amazon.in.evil.invalid/ax/claim/auth", "post"),
+            (HOME + "ax/claim/auth", "get"),
+            (HOME + "ax/claim/auth/register", "post"),
+        ):
+            page = Page()
+            for control in (page.pw, page.submit_button):
+                control.form = {"action": action, "method": method, "normalPasswordForm": False}
+            with self.assertRaises(service.AmazonAuthenticationRequired):
+                await service._automatic_login(page, "amazon.in")
+            self.assertEqual([call.args[0] for call in page.pw.fill.await_args_list], [""])
+            page.submit_button.click.assert_not_awaited()
+
     async def test_claim_endpoint_never_receives_password(self):
         page = Page()
         page.pw.form["action"] = HOME + "ax/claim"
