@@ -117,6 +117,32 @@ class LoginTests(unittest.IsolatedAsyncioTestCase):
         page.submit_button.click.assert_awaited_once()
         verify.assert_awaited_once_with(page, "amazon.in")
 
+    async def test_new_styled_continue_button(self):
+        page = Page()
+        original_locator = page.locator
+        def styled_locator(selector):
+            if page.stage == "email" and selector == "input#continue":
+                return Control(visible=False)
+            if page.stage == "email" and selector == "#continue-announce":
+                return page.continue_button
+            return original_locator(selector)
+        page.locator = styled_locator
+        with patch.object(service, "_ensure_authenticated", AsyncMock()):
+            await service._automatic_login(page, "amazon.in")
+        page.continue_button.click.assert_awaited_once()
+        page.submit_button.click.assert_awaited_once()
+
+    async def test_accessible_continue_becomes_enabled_after_email(self):
+        page = Page()
+        page.get_by_role = lambda role, name, exact: page.continue_button if name == "Continue" else page.submit_button
+        async def enabled():
+            return page.email.fill.await_count > 0
+        page.continue_button.is_enabled = enabled
+        with patch.object(service, "_ensure_authenticated", AsyncMock()):
+            await service._automatic_login(page, "amazon.in")
+        page.email.fill.assert_awaited_once()
+        page.continue_button.click.assert_awaited_once()
+
     async def test_combined_form_signin(self):
         page = Page(combined=True)
         with patch.object(service, "_ensure_authenticated", AsyncMock()) as verify:
