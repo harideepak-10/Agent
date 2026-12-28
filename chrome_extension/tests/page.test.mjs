@@ -35,3 +35,12 @@ test('active cart reads quantity, ignores unrelated recommendation',()=>{const r
 test('empty cart is explicit, incomplete cart not treated as empty',()=>{setup({path:'/gp/cart/view.html'});assert.equal(amazonPage('cart').status,'UNRECOGNIZED');setup({path:'/gp/cart/view.html',entries:{[empty]:[el()]}});assert.deepEqual(amazonPage('cart'),{status:'READY',quantities:{}});});
 test('duplicate matching active rows do not give a confirmed quantity',()=>{const row=()=>el({'data-asin':selected.asin},{},{[quantityControl]:[el({}, {value:'1'})]});setup({path:'/gp/cart/view.html',active:el({}, {},{[activeRows]:[row(),row()]})});assert.equal(amazonPage('cart').quantities[selected.asin],null);});
 test('unexpected checkout is blocked rather than followed',()=>{setup({path:'/gp/buy/checkout'});assert.equal(amazonPage('after').status,'BLOCKED');});
+test('cart with Amazon navigation ref still verifies the active cart',()=>{
+  const row=el({'data-asin':selected.asin},{},{[quantityControl]:[el({}, {value:'2'})]});
+  setup({path:'/gp/cart/view.html/ref=nav_cart',active:el({}, {},{[activeRows]:[row]})});
+  assert.deepEqual(amazonPage('cart'),{status:'READY',quantities:{[selected.asin]:2}});
+});
+test('checkout guard takes priority over an add confirmation marker',()=>{
+  setup({path:'/checkout/pipeline',entries:{'#attachDisplayAddBaseAlert, #sw-atc-details-single-container, #NATC_SMART_WAGON_CONF_MSG_SUCCESS, #huc-v2-order-row-confirm-text, #add-to-cart-confirmation':[el()]}});
+  assert.equal(amazonPage('after').status,'BLOCKED');
+});

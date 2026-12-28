@@ -77,7 +77,7 @@ export async function processBatch(items, adapter, onProgress = () => {}, cancel
       report(result(item, attempt.status, stop, {available_stock:attempt.available_stock}));
       continue;
     }
-    try { cart = await adapter.inspectCart(); } catch { cart = {status:'UNRECOGNIZED'}; }
+    try { cart = await adapter.inspectCart(item, attempt); } catch { cart = {status:'UNRECOGNIZED', message:'Chrome could not read the cart after the add. Check the actual Amazon cart before retrying.'}; }
     if (cart.status !== 'READY') {
       stop = cart.message || 'Cart verification failed. Do not repeat the add without checking the cart.';
       safeToOpenCart = false;
@@ -87,7 +87,7 @@ export async function processBatch(items, adapter, onProgress = () => {}, cancel
     const actual = cart.quantities[item.asin];
     const details = {available_stock:attempt.available_stock, attempted_quantity:attempt.attempted_quantity};
     if (!Number.isInteger(actual) || actual <= 0 || actual > item.quantity || actual > attempt.attempted_quantity) {
-      stop = 'The add was not confirmed at the expected quantity. Check Amazon before retrying.';
+      stop = Object.keys(cart.quantities).length === 0 ? 'Amazon still shows an empty cart after the add attempt. Review the selected product in Amazon before retrying.' : 'The selected ASIN or quantity was not confirmed in the active cart. Check Amazon before retrying.';
       report(result(item, 'NEEDS_REVIEW', stop, {...details, cart_quantity:Number.isInteger(actual)?actual:undefined}));
       continue;
     }

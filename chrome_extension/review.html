@@ -1,7 +1,7 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Amazon cart review · Property Readiness</title><link rel="stylesheet" href="review.css"></head>
 <body><main><header><small>Property Readiness</small><h1>Prepare Amazon cart</h1><p>Review the approved list. This uses your current Amazon.in account and never places an order.</p></header>
 <section class="panel"><h2 id="request">Approved buying plan</h2><p id="note" role="status">Loading shopping list…</p><table><thead><tr><th>Product / ASIN</th><th>Requested</th><th>Cart result</th></tr></thead><tbody id="rows"></tbody></table>
-<div class="consent" id="consent"><label><input id="confirmed" type="checkbox"> I will use the intended Amazon account and authorize adding only these selected quantities.</label></div>
+<div class="consent" id="consent"><label><input id="confirmed" type="checkbox" checked> Use the current Amazon.in account and the listed quantities.</label><p class="muted">Click Prepare cart to authorize adding the selected quantities. No order or payment will be made.</p></div>
 <div class="actions"><button id="start" disabled>Prepare cart</button><button id="stop" hidden class="secondary">Stop after current action</button><button id="openCart" hidden class="secondary">View Amazon tab</button></div></section>
 <p class="muted">Keep this review tab open until the operation finishes. If Amazon requests sign-in, verification, or manual review, the batch stops. Existing cart items are not deleted or overwritten.</p>
 </main><script type="module" src="review.mjs"></script></body></html>

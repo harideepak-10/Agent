@@ -16,18 +16,18 @@ export function amazonPage(mode, item = null, expected = null) {
   const namedAccount = /^hello[, ]+\S/.test(normalized) && !/sign[ -]?in|^hello[, ]+(guest|customer|there)$/.test(normalized);
   if (/sign[ -]?in/.test(normalized)) return {status:'BLOCKED',message:'Amazon is signed out. Sign in to Amazon yourself and prepare a fresh list.'};
   const number = value => /^[1-9]\d*$/.test(String(value??'').trim()) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
+  const cartPath = /^\/(?:gp\/cart\/view\.html|cart(?:\/view\.html)?)(?:\/ref=[^/]+)?\/?$/i.test(path);
+  if (/checkout|buy-now|\/gp\/buy\//i.test(path)) return {status:'BLOCKED',message:'Unexpected checkout page. No further action was attempted.'};
   if (mode === 'after') {
-    if (/^\/gp\/cart\/view\.html$/.test(path) || firstVisible('#attachDisplayAddBaseAlert, #sw-atc-details-single-container, #NATC_SMART_WAGON_CONF_MSG_SUCCESS, #huc-v2-order-row-confirm-text, #add-to-cart-confirmation')) {
+    if (cartPath || firstVisible('#attachDisplayAddBaseAlert, #sw-atc-details-single-container, #NATC_SMART_WAGON_CONF_MSG_SUCCESS, #huc-v2-order-row-confirm-text, #add-to-cart-confirmation')) {
       return {status:'ACKNOWLEDGED'};
     }
-    // Don't leave unexpected checkout or verification destinations.
-    if (/checkout|buy-now|\/gp\/buy\//i.test(path)) return {status:'BLOCKED',message:'Unexpected checkout page. No further action was attempted.'};
     return {status:'PENDING'};
   }
   // No mutation unless the page positively identifies a signed-in account.
   if (!namedAccount) return {status:'UNRECOGNIZED',message:'Could not confirm an authenticated Amazon account. Check the Amazon tab.'};
   if (mode === 'cart') {
-    if (path !== '/gp/cart/view.html') return {status:'UNRECOGNIZED',message:'Expected the Amazon cart but found a different page.'};
+    if (!cartPath) return {status:'UNRECOGNIZED',message:'Expected the Amazon cart but found a different page.'};
     const active = document.querySelector('#sc-active-cart');
     const empty = firstVisible('#sc-empty-cart, #sc-empty-cart-body, #sc-active-cart .sc-empty-cart, #sc-active-cart .sc-your-amazon-cart-is-empty') ||
       all('h1,h2').find(el=>visible(el)&&el.innerText.trim()==='Your Amazon Cart is empty');
