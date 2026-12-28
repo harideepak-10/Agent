@@ -96,8 +96,9 @@ export async function processBatch(items, adapter, onProgress = () => {}, cancel
         `Verified ${actual} of ${item.quantity} requested units; ${item.quantity - actual} still needed.`,
       {...details, cart_quantity:actual, remaining_quantity:item.quantity-actual}));
   }
-  // One final read-only verification for all claimed items, on the current same-account cart.
-  if (safeToOpenCart && out.some(x => ['VERIFIED','PARTIAL'].includes(x.status))) {
+  // Finish on the actual cart even when every listing was unavailable.
+  // Never navigate away from a blocked or unrecognized page.
+  if (safeToOpenCart) {
     let final;
     try { final = await adapter.inspectCart(); } catch { final = {status:'UNRECOGNIZED'}; }
     for (const row of out) {

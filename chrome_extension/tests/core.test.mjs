@@ -25,3 +25,17 @@ test('existing above-approved quantity stops without changing it',async()=>{cons
 test('a cancelled batch never adds remaining items',async()=>{const ad=adapter();const r=await processBatch([a,b],ad,()=>{},()=>ad.clicks.length>0);assert.deepEqual(ad.clicks,[a.asin]);assert.equal(r.rows[1].status,'NOT_ATTEMPTED');});
 test('a changed final cart cannot count as verified',async()=>{const ad=adapter();let checks=0;const inspect=ad.inspectCart.bind(ad);ad.inspectCart=async()=>++checks===3?ready():inspect();const r=await processBatch([a],ad);assert.equal(r.verifiedUnits,0);assert.equal(r.rows[0].status,'NEEDS_REVIEW');});
 test('unexpected cart quantity does not count as verified',async()=>{const ad=adapter({}, {[a.asin]:{status:'ATTEMPTED',attempted_quantity:1,actual:2}});const r=await processBatch([a,b],ad);assert.equal(r.verifiedUnits,0);assert.deepEqual(ad.clicks,[a.asin]);});
+
+test('all unavailable items still finish at the cart without adding anything', async () => {
+  const ad=adapter({}, {[a.asin]:{status:'OUT_OF_STOCK',available_stock:0}, [b.asin]:{status:'UNAVAILABLE'}});
+  let checks=0;const inspect=ad.inspectCart.bind(ad);ad.inspectCart=async()=>{checks++;return inspect();};
+  const r=await processBatch([a,b],ad);
+  assert.equal(checks,2);assert.equal(r.verifiedUnits,0);assert.equal(r.safeToOpenCart,true);
+  assert.deepEqual(r.rows.map(x=>x.status),['OUT_OF_STOCK','UNAVAILABLE']);
+});
+test('blocked product leaves verification page intact, without navigating back to cart', async () => {
+  const ad=adapter({}, {[a.asin]:{status:'BLOCKED',message:'Sign in manually'}});
+  let checks=0;const inspect=ad.inspectCart.bind(ad);ad.inspectCart=async()=>{checks++;return inspect();};
+  const r=await processBatch([a,b],ad);
+  assert.equal(checks,1);assert.equal(r.safeToOpenCart,false);assert.deepEqual(ad.clicks,[a.asin]);
+});
