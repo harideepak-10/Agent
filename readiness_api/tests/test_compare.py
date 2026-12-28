@@ -230,6 +230,7 @@ def test_no_vendor_without_online_matches_does_not_create_buy_online_order(clien
     plan = client.get(f"/purchase-requests/{before[0]['id']}/plan").json()
     assert plan["deciding"] and plan["vendor_columns"] == []
     assert all(not offer["online_all"] for offer in plan["offers"])
+    assert plan["online_checked_at"] and "Amazon" in plan["marketplaces_checked"]
     assert set(findings(client, pid).values()) == {"requested"}
 
     again = client.post(f"/properties/{pid}/purchase-requests/auto").json()

@@ -356,6 +356,7 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
     for m in members:
         report = dict(m.gap_report or {})
         report["out_of_stock"] = oos
+        report["online_checked_at"] = now.isoformat()
         m.gap_report = report
 
     db.flush()
@@ -686,6 +687,19 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
     )
 
     last = _checked_at(db, group_id)
+    # A successful search with zero matches is still a completed search.
+    checked_times = []
+    for member in members:
+        value = (member.gap_report or {}).get("online_checked_at")
+        if value:
+            try:
+                stamp = datetime.fromisoformat(value)
+                checked_times.append(stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc))
+            except (ValueError, TypeError):
+                pass
+    if last:
+        checked_times.append(last if last.tzinfo else last.replace(tzinfo=timezone.utc))
+    last = max(checked_times, default=None)
 
     vendor_members = [
         m for m in members if not m.buy_online
@@ -738,6 +752,8 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
                 option["name"].lower(), []
             )
 
+            option["out_of_stock_at"] = oos_names.get(option["name"].lower(), [])
+
             option["vendors"] = {
                 str(key): value
                 for key, value in option["vendors"].items()
@@ -787,6 +803,7 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
         "estimate_total": round(estimate_total, 2),
         "country": country.code,
         "sites": sites,
+        "marketplaces_checked": list(dict.fromkeys(_store_name(site, f"https://{site}") for site in sites)),
         "online_checked_at": last.isoformat() if last else None,
         "online_saving": round(online_saving, 2),
         "rows": out_rows,

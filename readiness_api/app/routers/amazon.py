@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import math
-import re
 import time
 from urllib.parse import urlparse
 
@@ -13,7 +12,7 @@ from sqlalchemy.orm import Session
 from ..db import SessionLocal, get_db
 from ..deps import get_pr, anyone, staff
 from ..models import PRStatus, PurchaseRequest, Role, User
-from ..services.amazon_discovery import discover, build_cart_url
+from ..services.amazon_discovery import discover, build_cart_url, _amazon_url
 from ..services.amazon_browser import add_approved_items_to_cart, AmazonBrowserError
 from ..services import amazon_cart_jobs
 from ..config import settings
@@ -102,7 +101,7 @@ async def amazon_cart_link(body: CartIn, pr: PurchaseRequest = Depends(get_pr), 
     return result
 
 
-def _strict_cart_selection(pr: PurchaseRequest, items: list[dict]) -> list[dict]:
+def _strict_cart_selection(pr: PurchaseRequest, items: list[dict], *, require_approved_listing: bool = False) -> list[dict]:
     """Re-check approved quantities and exact product URLs, including after manual login."""
     _approved_online_request(pr)
     lines = {}
@@ -122,11 +121,15 @@ def _strict_cart_selection(pr: PurchaseRequest, items: list[dict]) -> list[dict]
         approved_qty = float(matching[0].qty or 0)
         if not math.isfinite(approved_qty) or approved_qty < 1 or not approved_qty.is_integer() or approved_qty != int(item["quantity"]):
             raise HTTPException(422, "The selected quantity no longer matches the approved whole-unit quantity.")
-        parsed = urlparse(str(item["product_url"]))
-        if (parsed.scheme != "https" or parsed.hostname not in ("amazon.in", "www.amazon.in")
-                or not re.fullmatch(r"[A-Z0-9]{10}", asin)
-                or not re.search(rf"/(?:dp|gp/product)/{asin}(?:/|$)", parsed.path)):
+        product_asin, canonical_url = _amazon_url(str(item["product_url"]))
+        if product_asin != asin or not canonical_url:
             raise HTTPException(422, "Only matching Amazon.in product URLs are allowed.")
+        if require_approved_listing:
+            if getattr(matching[0], "available", None) is False:
+                raise HTTPException(422, f"{matching[0].name}: this item is unavailable. Choose another marketplace.")
+            approved_asin, _ = _amazon_url(str(matching[0].buy_url or ""))
+            if approved_asin != asin:
+                raise HTTPException(422, f"{matching[0].name}: the selected listing does not match the approved Amazon.in price-comparison URL. Review the buying plan.")
         seen_names.add(key)
         seen_asins.add(asin)
         selected.append({"item_name": matching[0].name, "asin": asin,
@@ -137,7 +140,7 @@ def _strict_cart_selection(pr: PurchaseRequest, items: list[dict]) -> list[dict]
 @router.post("/purchase-requests/{request_id}/amazon/local-cart-plan", dependencies=[Depends(staff)])
 def local_amazon_cart_plan(body: CartIn, response: Response, pr: PurchaseRequest = Depends(get_pr)):
     """Return only a short-lived, approved shopping list. No Amazon or Browserless call."""
-    selected = _strict_cart_selection(pr, [item.model_dump() for item in body.items])
+    selected = _strict_cart_selection(pr, [item.model_dump() for item in body.items], require_approved_listing=True)
     response.headers["Cache-Control"] = "no-store"
     return {"version": 1, "request_id": pr.id, "expires_at": int(time.time()) + 600, "items": selected}
 

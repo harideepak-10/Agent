@@ -43,3 +43,32 @@ test('duplicate item names and more than 30 selections are not auto-selected',()
   assert.equal(Object.keys(topAmazonMatches(rows,results)).length,30);
   assert.equal(Object.keys(topAmazonMatches([row('Towel'),row('TOWEL')],{Towel:[product(1)],TOWEL:[product(2)]})).length,0);
 });
+
+import { approvedAmazonProduct, approvedAmazonReview, missingMarketplaces } from '../src/amazonReview.js';
+test('the approved comparison URL, title, price and quantity survive confirmation without a new search',()=>{
+  const url='https://www.amazon.in/Kettle-Listing/dp/B000000015/ref=abc?tag=test';
+  const approved={name:'Kettle',qty:2,buy_url:url,note:'Original kettle 1.7L',unit_price_quoted:1299,available:true};
+  const review=approvedAmazonReview([approved]);
+  assert.equal(review.results.Kettle[0].original_url,url);
+  assert.equal(review.results.Kettle[0].title,'Original kettle 1.7L');
+  assert.equal(review.results.Kettle[0].price,1299);
+  assert.deepEqual(review.selected.Kettle,{item_name:'Kettle',asin:'B000000015',product_url:'https://www.amazon.in/dp/B000000015',quantity:2});
+});
+test('unavailable, missing, wrong-country, and deceptive listings are not auto-selected',()=>{
+  const good={qty:2,buy_url:'https://www.amazon.in/dp/B000000001'};
+  const review=approvedAmazonReview([
+    {...good,name:'In stock'}, {...good,name:'Out of stock',available:false,buy_url:'https://www.amazon.in/dp/B000000002'},
+    {...good,name:'No match',buy_url:null}, {...good,name:'Wrong region',buy_url:'https://amazon.ca/dp/B000000003'},
+    {...good,name:'Deceptive link',buy_url:'https://www.amazon.in.attacker.test/dp/B000000004'},
+  ]);
+  assert.deepEqual(Object.keys(review.selected),['In stock']);
+  for(const item of ['Out of stock','No match','Wrong region','Deceptive link']) assert.ok(review.unavailable[item]);
+  assert.equal(approvedAmazonProduct({buy_url:'https://www.amazon.in/s?k=/dp/B000000001'}),null);
+  assert.equal(approvedAmazonProduct({buy_url:'https://www.amazon.in:1234/dp/B000000001'}),null);
+});
+test('missing marketplaces are distinguished from explicit out-of-stock results',()=>{
+  assert.deepEqual(missingMarketplaces([{store:'Flipkart'}],['Amazon','Flipkart','IKEA'],['Amazon']),[
+    {store:'Amazon',outOfStock:true},{store:'IKEA',outOfStock:false},
+  ]);
+  assert.deepEqual(missingMarketplaces([{store:'amazon'}],['Amazon'],['Amazon']),[]);
+});

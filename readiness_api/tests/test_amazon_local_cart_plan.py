@@ -46,3 +46,27 @@ def test_local_plan_rejects_unapproved_request():
     with pytest.raises(HTTPException) as exc:
         local_amazon_cart_plan(body(),Response(),request)
     assert exc.value.status_code == 409
+
+
+def test_local_cart_plan_rejects_substitution_even_with_a_valid_amazon_url():
+    alternative = CartIn(items=[dict(item_name="Bath towel", asin="B000000002", quantity=2,
+                                     product_url="https://www.amazon.in/dp/B000000002")])
+    with pytest.raises(HTTPException, match="price-comparison URL"):
+        local_amazon_cart_plan(alternative, Response(), make_request())
+
+
+@pytest.mark.parametrize("saved_url", [None, "https://www.amazon.ca/dp/B000000001",
+                                       "https://www.amazon.in/s?k=/dp/B000000001"])
+def test_local_cart_plan_never_substitutes_missing_or_foreign_listing(saved_url):
+    request = make_request()
+    request.lines[0].buy_url = saved_url
+    with pytest.raises(HTTPException) as exc:
+        local_amazon_cart_plan(body(), Response(), request)
+    assert exc.value.status_code == 422
+
+
+def test_local_cart_plan_rejects_approved_line_marked_unavailable():
+    request = make_request()
+    request.lines[0].available = False
+    with pytest.raises(HTTPException, match="unavailable"):
+        local_amazon_cart_plan(body(), Response(), request)

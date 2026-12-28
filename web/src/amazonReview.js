@@ -60,3 +60,59 @@ export async function searchAmazonRows(rows, search, onProgress = () => {}) {
   }
   return { results, failed, selected: topAmazonMatches(rows, results) };
 }
+
+// Preserve the exact approved catalogue-to-marketplace match. The Chrome
+// extension uses the canonical URL for the same ASIN, not a newly searched item.
+export function approvedAmazonProduct(row) {
+  try {
+    const link = new URL(row.buy_url);
+    if (link.protocol !== "https:" || link.username || link.password ||
+        (link.port && link.port !== "443") ||
+        !["amazon.in", "www.amazon.in"].includes(link.hostname.toLowerCase())) return null;
+    const asin = link.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/i)?.[1]?.toUpperCase();
+    if (!asin) return null;
+    return {
+      asin, url: `https://www.amazon.in/dp/${asin}`,
+      original_url: row.buy_url, title: row.note || row.name,
+      price: row.unit_price_quoted,
+    };
+  } catch { return null; }
+}
+
+export function approvedAmazonReview(rows) {
+  const results = Object.create(null);
+  const selected = Object.create(null);
+  const unavailable = Object.create(null);
+  const seen = new Set();
+  const names = rows.map(row => row.name.trim().toLowerCase());
+  for (const row of rows) {
+    const product = approvedAmazonProduct(row);
+    results[row.name] = product ? [product] : [];
+    if (!product) {
+      unavailable[row.name] = "No approved Amazon.in product link. Choose another marketplace or review the existing listing manually.";
+      continue;
+    }
+    if (row.available === false) {
+      unavailable[row.name] = "This item was marked unavailable. Choose another marketplace.";
+      continue;
+    }
+    const item = cartSelection(row, product);
+    if (!item || names.filter(name => name === row.name.trim().toLowerCase()).length !== 1 ||
+        seen.has(item.asin) || Object.keys(selected).length >= 30) {
+      unavailable[row.name] = "This listing needs manual review (duplicate item, quantity, or cart limit).";
+      continue;
+    }
+    selected[row.name] = item;
+    seen.add(item.asin);
+  }
+  return { results, selected, unavailable };
+}
+
+export function missingMarketplaces(available, checked, outOfStock = []) {
+  const key = name => String(name || "").trim().toLowerCase();
+  const names = new Set(available.map(item => key(item.store)));
+  const stock = new Set(outOfStock.map(key));
+  return [...new Set([...checked, ...outOfStock])]
+    .filter(store => !names.has(key(store)))
+    .map(store => ({ store, outOfStock: stock.has(key(store)) }));
+}

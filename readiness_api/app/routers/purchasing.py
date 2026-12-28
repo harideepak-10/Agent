@@ -143,7 +143,7 @@ def approvals(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_d
              summary="Best price: give each item to the cheapest supplier (or your choice) and close the other vendors")
 def decide(body: DecideIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
            user: User = Depends(staff)):
-    _guard(procurement.decide, db, pr, user.name, body.choices, user.role.value)
+    _guard(procurement.decide, db, pr, user.name, body.choices, user.role.value, marketplace_urls=body.marketplace_urls)
     return _done(db, pr)
 
 

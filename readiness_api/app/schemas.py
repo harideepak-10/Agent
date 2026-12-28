@@ -426,6 +426,7 @@ class AcceptIn(BaseModel):
 class DecideIn(BaseModel):
     choices: dict[str, str] = Field(default_factory=dict, description='Override the recommendation per item key: '
                                     '"online", a purchase request id, or "none". Items not listed use the recommendation.')
+    marketplace_urls: Optional[dict[str, str]] = Field(None, description="Exact displayed marketplace URLs by item key; reject changed selections before confirmation.")
 
 
 class BoughtIn(BaseModel):

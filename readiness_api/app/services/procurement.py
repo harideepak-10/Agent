@@ -1411,6 +1411,7 @@ def decide(
     by: str,
     choices: Optional[dict] = None,
     role: Optional[str] = None,
+    marketplace_urls: Optional[dict[str, str]] = None,
 ) -> PurchaseRequest:
     result = _decide_plan(
         db,
@@ -1418,6 +1419,7 @@ def decide(
         by,
         choices,
         role,
+        marketplace_urls,
     )
 
     automate(result, "confirmed")
@@ -1431,6 +1433,7 @@ def _decide_plan(
     by: str,
     choices: Optional[dict] = None,
     role: Optional[str] = None,
+    marketplace_urls: Optional[dict[str, str]] = None,
 ) -> PurchaseRequest:
     """
     Directly select a vendor or online marketplace for each item.
@@ -1535,10 +1538,17 @@ def _decide_plan(
 
         if choice not in valid:
             raise ProcurementError(
-                f"{option['name']}: the selected vendor "
-                "or marketplace is unavailable"
+                f"{option['name']}: the selected vendor or marketplace is unavailable. "
+                "Choose another supplier or marketplace."
             )
-
+        if choice.startswith("online:") and marketplace_urls is not None:
+            selected_store = choice.split(":", 1)[1]
+            listing = next((item for item in online_options if item.get("store") == selected_store), None)
+            if not listing or marketplace_urls.get(key) != listing.get("url"):
+                raise ProcurementError(
+                    f"{option['name']}: the marketplace listing changed after your comparison. "
+                    "Refresh the buying plan and review the product before confirming."
+                )
         selected[key] = choice
 
     deferred_items = [opts[key]["name"] for key, choice in selected.items() if choice == "none"]

@@ -24,9 +24,13 @@ def _amazon_url(value: str, amazon_domain: str = "amazon.in") -> tuple[str | Non
         parsed = urlparse(value)
     except Exception:
         return None, None
-    if parsed.scheme != "https" or parsed.hostname not in allowed_hosts:
+    try:
+        if (parsed.scheme != "https" or parsed.hostname not in allowed_hosts
+                or parsed.username or parsed.password or parsed.port not in (None, 443)):
+            return None, None
+    except ValueError:
         return None, None
-    match = ASIN_RE.search(parsed.path + ("?" + parsed.query if parsed.query else ""))
+    match = ASIN_RE.search(parsed.path)
     if not match:
         return None, None
     asin = match.group(1).upper()
