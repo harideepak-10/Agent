@@ -55,7 +55,35 @@ export default function Comparison({ prs, onChange }) {
   // New best-price flow goes directly to Decide, including pending draft requests.
   const noLocalVendorPlan = bestPrice && vendorPrs.length === 0;
 
-  if (bestPrice && plan.deciding && (!noLocalVendorPlan || pending.length === 0)) {
+  const repriceIndia = (p) => open((close) => (
+    <Modal
+      title="Search Indian marketplace prices?"
+      ok="Search India prices"
+      onClose={close}
+      text={`Only continue if none of these items has already been purchased. The agent will search for fresh INR prices and create a new buying plan with the same products and quantities. This ${p.currency} plan will be closed only after the search succeeds. You must confirm the new listings before preparing the cart.`}
+      onSubmit={async () => {
+        toast("Searching Indian marketplaces… this can take up to a minute");
+        await post(`/purchase-requests/${p.id}/recompare-india`, {});
+        toast("India prices ready. Review and confirm the new buying plan.");
+        close();
+        refresh();
+      }}
+    />
+  ));
+  const foreignDraft = plan.india_pilot && cur !== "INR" && pending.length > 0 &&
+    members.filter(p => !CLOSED.includes(p.status)).every(p => p.status === "pending_approval" && !p.buy_online && !p.sent_at);
+
+  if (foreignDraft) {
+    return <article className="pr plan attention">
+      <h3>India price comparison required</h3>
+      <p className="muted">This draft uses {cur}. Search fresh Indian marketplace prices before confirming. No old prices will be converted or reused.</p>
+      <div className="approve-lines">{plan.rows.map(r => <div key={r.name}><span>{r.name} × {qty(r.qty)}</span><span>{money(r.qty * r.estimate, cur)}</span></div>)}</div>
+      {staff && <div className="pr-actions"><button className="btn primary sm" onClick={() => repriceIndia(pending[0])}>Search India prices</button></div>}
+      {modal}
+    </article>;
+  }
+
+  if (bestPrice && plan.deciding && (!noLocalVendorPlan || pending.length === 0 || plan.india_reference_prices)) {
     return (
       <Decide
         plan={plan}
@@ -267,7 +295,13 @@ export default function Comparison({ prs, onChange }) {
                 <h3 style={{ marginBottom: 8 }}>{p.status === "approved" ? "Buy online" : "Purchased online"}</h3>
                 <PrCard pr={p} onChange={refresh} inGroup hideMarkBought={p.status === "approved"} />
               </>}
-              {shopping && <AmazonShopping
+              {shopping && plan.india_pilot && p.currency !== "INR" ? <section className="panel">
+                <h3>India price comparison required</h3>
+                <p className="muted">These listings were approved in {p.currency}, but the Chrome cart uses Amazon.in. Search fresh Indian prices, then confirm the exact available listings in INR.</p>
+                <div className="approve-lines">{p.lines.map(l => <div key={l.id}><span>{l.name} × {qty(l.qty)}</span><span>{money((l.unit_price_quoted ?? l.unit_price_estimate) * l.qty, p.currency)}</span></div>)}</div>
+                <div className="pr-actions"><button className="btn primary sm" onClick={() => repriceIndia(p)}>Search India prices</button></div>
+                <details className="events" style={{ marginTop: 12 }}><summary>Already checked out?</summary><RecordedPurchase pr={p} lines={amazonLines} onRecorded={refresh} manual /></details>
+              </section> : shopping && <AmazonShopping
                 key={`${p.id}:${JSON.stringify(amazonLines.map(line => [line.id, line.qty, line.buy_url, line.unit_price_quoted, line.available]))}`}
                 requestId={p.id}
                 rows={amazonLines}
@@ -581,7 +615,7 @@ function Decide({ plan, first, onDone, reload }) {
           <thead>
             <tr>
               <th>Item</th>
-              <th className="num">Catalog</th>
+              <th className="num">{plan.india_reference_prices ? "India reference" : "Catalog"}</th>
               {cols.length ? cols.map((v) => (
                 <th key={v.request_id} className="num">{v.vendor} price</th>
               )) : (
@@ -608,7 +642,7 @@ function Decide({ plan, first, onDone, reload }) {
                     </div>
                   </td>
 
-                  <td className="num">{money(o.estimate, cur)}</td>
+                  <td className="num">{plan.india_reference_prices && !o.estimate ? "—" : money(o.estimate, cur)}</td>
 
                   {cols.length ? cols.map((v) => {
                     const offer = o.offers.find(
@@ -718,7 +752,9 @@ function Decide({ plan, first, onDone, reload }) {
       </div>
 
       <p className="muted">
-        {cols.length
+        {plan.india_reference_prices
+          ? "These are fresh Indian marketplace prices in INR. Foreign catalog and vendor prices are not reused. Unavailable products can be deferred or sourced from another available marketplace."
+          : cols.length
           ? "Choose a vendor or a specific online marketplace for each item. Vendor selections use the vendor's accepted price (or catalog price when no quote is provided). Online selections use the selected marketplace's displayed price."
           : "No active vendors are registered for these item categories. The AI checks the supported online marketplaces; any available prices appear above for selection."}
       </p>
@@ -726,7 +762,7 @@ function Decide({ plan, first, onDone, reload }) {
       {staff && amazonCount > 0 && <p className="muted">After confirmation, review the exact {amazonCount} Amazon listings selected above, then prepare the cart in Chrome.</p>}
       {staff && (
         <div className="pr-actions" style={{ marginTop: 12 }}>
-          <button className="btn primary sm" disabled={checkingPrices} onClick={confirm}>
+          <button className="btn primary sm" disabled={checkingPrices || (plan.india_reference_prices && !(onlineChecked || plan.online_checked_at))} onClick={confirm}>
             Confirm selections
           </button>
           <button className="btn ghost sm" disabled={checkingPrices} onClick={() => checkOnline(false)}>

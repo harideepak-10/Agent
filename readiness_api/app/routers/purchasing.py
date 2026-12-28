@@ -112,6 +112,14 @@ def online_prices(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(g
     return out
 
 
+@router.post("/purchase-requests/{request_id}/recompare-india", response_model=PurchaseRequestOut,
+             summary="Reprice an unpurchased foreign-currency plan in India, requiring new confirmation")
+def recompare_india(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
+                    user: User = Depends(staff)):
+    draft = _guard(procurement.recompare_india, db, pr, user.name)
+    return _done(db, draft)
+
+
 @router.get("/purchase-requests/{request_id}/gaps",
             summary="Check this plan against the checklist now: what's missing, doubled, or not on the list (nothing is saved)")
 def gaps(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):

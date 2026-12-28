@@ -94,6 +94,8 @@ class Settings:
     notify_team_by_email: bool = os.getenv("NOTIFY_TEAM_BY_EMAIL", "true").lower() == "true"
     # Inspection photos the AI looks at (Anthropic only). 0 = notes only.
     ai_photo_limit: int = int(os.getenv("AI_PHOTO_LIMIT", "8"))
+    # Optional India-only procurement demo; never changes property addresses or historical currencies.
+    purchasing_market_override: str = os.getenv("PURCHASING_MARKET_OVERRIDE", "").strip().upper()
     # Shops checked for the home market. Defaults come from app/marketplaces.py for MARKET_COUNTRY.
     online_price_sites: list[str] = field(default_factory=lambda: _list("ONLINE_PRICE_SITES") or sites_for(_COUNTRY))
     market_country: str = _COUNTRY                              # two-letter code, used for web search location

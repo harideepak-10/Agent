@@ -140,6 +140,8 @@ def _strict_cart_selection(pr: PurchaseRequest, items: list[dict], *, require_ap
 @router.post("/purchase-requests/{request_id}/amazon/local-cart-plan", dependencies=[Depends(staff)])
 def local_amazon_cart_plan(body: CartIn, response: Response, pr: PurchaseRequest = Depends(get_pr)):
     """Return only a short-lived, approved shopping list. No Amazon or Browserless call."""
+    if settings.purchasing_market_override == "IN" and pr.currency != "INR":
+        raise HTTPException(409, "Search fresh India prices and confirm the INR plan before preparing the Chrome cart.")
     selected = _strict_cart_selection(pr, [item.model_dump() for item in body.items], require_approved_listing=True)
     response.headers["Cache-Control"] = "no-store"
     return {"version": 1, "request_id": pr.id, "expires_at": int(time.time()) + 600, "items": selected}

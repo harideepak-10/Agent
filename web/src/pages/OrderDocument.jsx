@@ -20,13 +20,16 @@ export default function OrderDocument({ propertyId, code, staff }) {
   const { data: doc, error, reload } = useLoad(() => get(`/properties/${propertyId}/order-document`), [propertyId]);
   const { data: carts } = useLoad(() => (staff ? get(`/properties/${propertyId}/carts`) : Promise.resolve([])), [propertyId, staff]);
   if (!doc) return <Loading error={error} retry={reload} />;
-  const cur = doc.currency;
+  const cur = doc.catalog_currency || doc.currency;
+  const totals = doc.totals_by_currency && Object.keys(doc.totals_by_currency).length
+    ? Object.entries(doc.totals_by_currency).map(([currency, total]) => money(total, currency)).join(" · ")
+    : money(doc.total, doc.currency);
 
   return (
     <>
       <div className="panel">
         <div className="panel-head">
-          <div><p className="eyebrow">Order record</p><h2>{doc.lines.length} item{doc.lines.length === 1 ? "" : "s"} ordered · {money(doc.total, cur)}</h2></div>
+          <div><p className="eyebrow">Order record</p><h2>{doc.lines.length} item{doc.lines.length === 1 ? "" : "s"} ordered · {totals}</h2></div>
           <button className="btn ghost sm" onClick={() => download(`/properties/${propertyId}/order-document.csv`, `order-${code}.csv`).catch((e) => toast(e.message, "error"))}>
             Download as a spreadsheet
           </button>
@@ -68,9 +71,9 @@ export default function OrderDocument({ propertyId, code, staff }) {
           <div className="panel-head"><div><p className="eyebrow">Carts</p><h2>Buy by store</h2></div></div>
           <p className="muted">Nothing is bought for you. Open each store, check the cart, and check out yourself.</p>
           {carts.map((c) => (
-            <div key={c.store} className="cart">
+            <div key={`${c.store}:${c.currency || cur}`} className="cart">
               <div className="cart-head">
-                <strong>{c.store}</strong><span className="muted"> · {c.items.length} item{c.items.length === 1 ? "" : "s"} · {money(c.total, cur)}</span>
+                <strong>{c.store}</strong><span className="muted"> · {c.items.length} item{c.items.length === 1 ? "" : "s"} · {money(c.total, c.currency || cur)}</span>
                 {c.cart_link && <a className="btn primary sm" href={c.cart_link} target="_blank" rel="noopener noreferrer">Open cart</a>}
               </div>
               <p className="muted">{c.note}</p>

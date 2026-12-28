@@ -166,11 +166,18 @@ def order_document(db: Session, prop: Property) -> dict:
                 "store": item.store,
                 "estimate": item.unit_price_estimate,
             })
-    total = round(sum(x["total"] for x in lines), 2)
     code = region_code(prop)
-    currency = settings.currency if code == settings.market_country else currency_for(code, settings.market_country)
+    catalog_currency = settings.currency if code == settings.market_country else currency_for(code, settings.market_country)
+    totals = {}
+    for line in lines:
+        totals[line["currency"]] = round(totals.get(line["currency"], 0) + line["total"], 2)
+    # Never add CAD and INR together when a property contains historical and
+    # India-demo orders. Catalog estimates still use the property's own market.
+    currency = next(iter(totals)) if len(totals) == 1 else catalog_currency
+    total = sum(totals.values()) if len(totals) <= 1 else None
     return {"property": {"id": prop.id, "code": prop.code, "name": prop.name}, "currency": currency, "country": code,
-            "total": total, "lines": lines, "not_ordered": missing, "decor_to_pick": decor}
+            "total": total, "totals_by_currency": totals, "catalog_currency": catalog_currency,
+            "lines": lines, "not_ordered": missing, "decor_to_pick": decor}
 
 
 def _has_findings(db: Session, prop: Property) -> bool:
@@ -193,7 +200,8 @@ def _csv(prop: Property, doc: dict) -> str:
         w.writerow([x["request"], x["status"], x["item"], f'{x["qty"]:g}', x["store"], x["unit_price"], x["total"],
                     x["currency"], x["link"] or ""])
     w.writerow([])
-    w.writerow(["", "", "Total", "", "", "", doc["total"], doc["currency"], ""])
+    for currency, total in (doc.get("totals_by_currency") or {doc["currency"]: doc["total"]}).items():
+        w.writerow(["", "", "Total", "", "", "", total, currency, ""])
     if doc["not_ordered"]:
         w.writerow([])
         w.writerow(["NOT ORDERED YET (on the checklist)"])
@@ -224,7 +232,9 @@ def _digest(doc: dict) -> str:
 
 
 def _summary(doc: dict) -> str:
-    text = f'{len(doc["lines"])} items ordered, {doc["total"]:,.2f} {doc["currency"]}'
+    totals = doc.get("totals_by_currency") or {doc["currency"]: doc["total"]}
+    amounts = " · ".join(f"{total:,.2f} {currency}" for currency, total in totals.items())
+    text = f'{len(doc["lines"])} items ordered, {amounts}' 
     if doc["not_ordered"]:
         text += f', {len(doc["not_ordered"])} still to order'
     return text
@@ -312,16 +322,19 @@ def carts(db: Session, prop: Property) -> list[dict]:
     code = region_code(prop)
     cart_url = amazon_cart_url(code, settings.market_country) or AMAZON_CART
     amazon_site = urlparse(cart_url).netloc.lower().removeprefix("www.")       # e.g. amazon.ca, amazon.co.uk
-    by_store: dict[str, list[dict]] = {}
+    by_store: dict[tuple[str, str], list[dict]] = {}
     for x in lines_for(db, prop):
         if x["status"] not in (PRStatus.pending_approval.value, PRStatus.approved.value):
             continue
-        by_store.setdefault(x["store"], []).append(x)
+        by_store.setdefault((x["store"], x["currency"]), []).append(x)
     out = []
-    for store, items in sorted(by_store.items()):
-        cart = {"store": store, "items": items, "total": round(sum(i["total"] for i in items), 2), "country": code,
+    for (store, currency), items in sorted(by_store.items()):
+        cart = {"store": store, "currency": currency, "items": items, "total": round(sum(i["total"] for i in items), 2), "country": code,
                 "cart_link": None, "note": "Add each item from its link, then check out yourself."}
-        if "amazon" in store.lower():
+        if "amazon" in store.lower() and currency == "INR" and settings.purchasing_market_override == "IN":
+            cart["country"] = "IN"
+            cart["note"] = "Open the approved buying plan in Purchases and prepare the Amazon.in cart in Chrome."
+        elif "amazon" in store.lower():
             parts, ok = [], True
             for i in items:
                 link = (i["link"] or "").strip()

@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..llm import AnthropicClient, get_llm
-from ..marketplaces import STORE_LABELS, Country, country_code, profile, store_label
+from ..marketplaces import COUNTRIES, STORE_LABELS, Country, country_code, profile, store_label
 from ..models import Channel, OnlinePrice, PRStatus, PurchaseRequest
 from .procurement import CLOSED, ProcurementError, group_members, line_key
 from .online_purchase import online_row_summary
@@ -80,6 +80,12 @@ def _store_name(store: str, url: str) -> str:
 
 def region(pr: PurchaseRequest) -> tuple[Country, list[str]]:
     """Return the country and marketplace sites for a request's property."""
+    if settings.purchasing_market_override == "IN":
+        # A saved foreign-currency request must retain its original market.
+        # New India comparisons are created separately in INR.
+        country = next((c for c in COUNTRIES.values() if c.currency == pr.currency), None)
+        if country is not None:
+            return country, list(country.sites)
     home = settings.market_country
     code = country_code(
         pr.property.country if pr.property is not None else None,
@@ -210,7 +216,7 @@ def _positive_price(value: object) -> float | None:
 
 
 def _validated_online_items(
-    result: object, items: list[dict], sites: list[str]
+    result: object, items: list[dict], sites: list[str], *, india_demo: bool = False
 ) -> tuple[list[dict], dict[str, list[str]]]:
     """Validate the model's response before replacing previously saved prices."""
     if not isinstance(result, dict) or "items" not in result:
@@ -238,6 +244,19 @@ def _validated_online_items(
                 shops.append(shop)
             continue
 
+        if india_demo:
+            # The Chrome extension needs the exact approved Amazon.in ASIN,
+            # not a search/category URL or a listing from another country.
+            if shop == "Amazon":
+                from .amazon_discovery import _amazon_url
+                if not _amazon_url(product_url, "amazon.in")[0]:
+                    continue
+            if shop == "IKEA" and not urlsplit(product_url).path.startswith("/in/"):
+                continue
+            raw_price = candidate.get("price")
+            if isinstance(raw_price, str) and re.search(r"(?i)\b(?:CAD|USD|GBP|AUD|AED|EUR)\b|[$£€]", raw_price):
+                continue
+
         price = _positive_price(candidate.get("price"))
         if price is None:
             continue
@@ -259,6 +278,9 @@ def _validated_online_items(
 
 def check_online(db: Session, pr: PurchaseRequest) -> dict:
     """Search shopping sites for every item and store the prices found."""
+    india_demo = settings.purchasing_market_override == "IN"
+    if india_demo and pr.currency != "INR":
+        raise ProcurementError("This plan uses " + pr.currency + ". Start a fresh India price comparison; old prices cannot be reused as INR.")
     llm = get_llm()
 
     if not isinstance(llm, AnthropicClient):
@@ -307,7 +329,10 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
 
     try:
         result = llm.search_json(
-            online_system(country.name, currency, sites),
+            online_system(country.name, currency, sites) + (
+                "\nIndia only: return INR prices from the Indian storefront. For Amazon, use an exact HTTPS amazon.in product URL containing /dp/<10-character ASIN> or /gp/product/<10-character ASIN>. No search or category pages. For IKEA use the /in/ storefront."
+                if india_demo else ""
+            ),
             user,
             sites,
             max_uses=min(2 + 2 * len(items) * len(sites), 40),
@@ -317,7 +342,7 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
         log.warning("online price check failed: %s", exc)
         raise ProcurementError(f"Online price check failed: {exc}") from exc
 
-    validated_items, oos = _validated_online_items(result, items, sites)
+    validated_items, oos = _validated_online_items(result, items, sites, india_demo=india_demo)
 
     # Only replace the last successful check after the new response has passed
     # structure, product-name, price and source-domain validation.
@@ -360,6 +385,19 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
         m.gap_report = report
 
     db.flush()
+    # Foreign-market demo drafts intentionally have no imported catalog price.
+    # Their estimates are derived exclusively from the new Indian search.
+    if (pr.gap_report or {}).get("india_reference_prices"):
+        best = _best_online(db, group_id)
+        for member in members:
+            if member.status == PRStatus.pending_approval:
+                for line in member.lines:
+                    match = best.get(line.name.lower())
+                    line.unit_price_estimate = match.price if match else 0
+                member.estimate_total = round(sum(l.qty * l.unit_price_estimate for l in member.lines), 2)
+                from .procurement import needs_admin
+                member.requires_admin = needs_admin(member.estimate_total)
+        db.flush()
     apply_flags(db, pr)
 
     return plan(db, pr)
@@ -800,6 +838,8 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
         ],
         "group_id": group_id,
         "currency": pr.currency,
+        "india_pilot": settings.purchasing_market_override == "IN",
+        "india_reference_prices": bool((pr.gap_report or {}).get("india_reference_prices")),
         "estimate_total": round(estimate_total, 2),
         "country": country.code,
         "sites": sites,

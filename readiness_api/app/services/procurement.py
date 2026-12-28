@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 
 from ..channels import ChannelError, send_email, send_whatsapp
 from ..config import settings
-from ..marketplaces import currency_for
+from ..marketplaces import country_code, currency_for
 from ..models import (
     ApprovalRecord,
     Channel,
@@ -467,6 +467,91 @@ def online_vendor(db: Session) -> Vendor:
     return vendor
 
 
+def _foreign_india_demo(prop: Property) -> bool:
+    return settings.purchasing_market_override == "IN" and (
+        country_code(prop.country, settings.market_country) != "IN" or currency_for_property(prop) != "INR"
+    )
+
+
+def _india_reference_draft(db: Session, prop: Property, lines: list[PurchaseLine], by: str,
+                           needed_by=None) -> PurchaseRequest:
+    """Create a fresh online-only India demo plan, with no copied foreign prices."""
+    request = PurchaseRequest(
+        number=_next_number(db), property=prop, vendor=online_vendor(db),
+        channel=Channel.online_store, status=PRStatus.pending_approval,
+        currency="INR", requested_by=by, needed_by=needed_by,
+        group_id=uuid.uuid4().hex, buy_online=False, pricing="best_price",
+        gap_report={"india_reference_prices": True}, estimate_total=0,
+    )
+    for line in lines:
+        request.lines.append(PurchaseLine(
+            finding=line.finding, name=line.name, qty=line.qty, unit=line.unit,
+            store_sku=line.store_sku, unit_price_estimate=0,
+        ))
+        if line.finding:
+            line.finding.status = FindingStatus.requested
+    db.add(request)
+    db.flush()
+    event(request, PRStatus.pending_approval.value, f"team:{by}",
+          "Fresh Indian marketplace prices required before confirmation.")
+    return request
+
+
+def recompare_india(db: Session, pr: PurchaseRequest, by: str) -> PurchaseRequest:
+    """Replace only a not-yet-purchased foreign comparison after successful repricing."""
+    from .compare import check_online
+
+    if settings.purchasing_market_override != "IN" or pr.currency == "INR":
+        raise ProcurementError("India repricing is only for older non-INR demo plans.")
+    db.refresh(pr, with_for_update=True)
+    active = [m for m in group_members(db, pr) if m.status not in CLOSED]
+    if pr.buy_online and pr.status == PRStatus.approved:
+        targets = [pr]
+    elif pr.status == PRStatus.pending_approval and active and all(
+        m.status == PRStatus.pending_approval and not m.buy_online and not m.sent_at for m in active
+    ):
+        targets = active
+    else:
+        raise ProcurementError("Only unpurchased approved online requests or unsent draft plans can be repriced.")
+    if any(m.currency == "INR" or m.external_order_id or m.shipments or m.tracking_id or m.tracking_number
+           for m in targets):
+        raise ProcurementError("A recorded order or shipment cannot be repriced.")
+    lines = {}
+    for member in targets:
+        for line in member.lines:
+            if line.available is not False:
+                key = line_key(line)
+                if key in lines and lines[key].qty != line.qty:
+                    raise ProcurementError("Draft quantities differ. Review the plan before repricing.")
+                lines.setdefault(key, line)
+    if not lines:
+        raise ProcurementError("No unpurchased products to reprice.")
+    if any(l.finding and l.finding.status not in (FindingStatus.requested, FindingStatus.open) for l in lines.values()):
+        raise ProcurementError("A product is already ordered or resolved. Review the existing request before repricing.")
+    target_ids = [m.id for m in targets]
+    # Do not split already partially fulfilled findings into another group.
+    finding_ids = {l.finding_id for l in lines.values() if l.finding_id is not None}
+    extra = db.scalar(select(PurchaseLine.id).join(PurchaseRequest).where(
+        PurchaseRequest.property_id == pr.property_id,
+        PurchaseRequest.id.notin_(target_ids),
+        PurchaseRequest.status.notin_(CLOSED),
+        PurchaseLine.finding_id.in_(finding_ids),
+        PurchaseLine.available.is_not(False),
+    ).limit(1)) if finding_ids else None
+    if extra is not None:
+        raise ProcurementError("Some items overlap another active or purchased request. Review those orders before repricing.")
+    draft = _india_reference_draft(db, pr.property, list(lines.values()), by, pr.needed_by)
+    # If the search fails, the transaction rolls back and the old plan is untouched.
+    check_online(db, draft)
+    for member in targets:
+        member.status = PRStatus.cancelled
+        reason = f"Replaced by {draft.number} for fresh India pricing; no purchase recorded."
+        record(member, "india_reprice", "cancelled", by, reason=reason)
+        event(member, PRStatus.cancelled.value, f"team:{by}", reason)
+    _check_gaps(db, [draft])
+    return draft
+
+
 def create_group(
     db: Session,
     prop: Property,
@@ -488,6 +573,15 @@ def create_group(
         raise ProcurementError(
             f"Findings {bad} are not open findings of this property"
         )
+
+    if _foreign_india_demo(prop):
+        # A foreign catalog/vendor price has no exchange-rate provenance. Use
+        # fresh India online prices only, without altering the catalog or address.
+        lines = [PurchaseLine(finding=f, name=f.name, qty=f.shortfall_qty,
+                    unit=f.catalog_item.unit if f.catalog_item else "pcs",
+                    store_sku=f.catalog_item.store_sku if f.catalog_item else None,
+                    unit_price_estimate=0) for f in findings]
+        return [_india_reference_draft(db, prop, lines, requested_by)]
 
     group_id = uuid.uuid4().hex
 
@@ -597,6 +691,9 @@ def _draft_requests(
 
     if not open_findings:
         return [], []
+
+    if _foreign_india_demo(prop):
+        return create_group(db, prop, [], open_findings, requested_by), []
 
     no_price = [
         finding
@@ -1549,7 +1646,29 @@ def _decide_plan(
                     f"{option['name']}: the marketplace listing changed after your comparison. "
                     "Refresh the buying plan and review the product before confirming."
                 )
+        if choice.startswith("online:") and settings.purchasing_market_override == "IN":
+            from .compare import _allowed_shop_url
+            from .amazon_discovery import _amazon_url
+            from ..marketplaces import profile
+            store = choice.split(":", 1)[1]
+            listing = next((item for item in online_options if item.get("store") == store), None)
+            url = (listing or {}).get("url") or ""
+            if pr.currency != "INR" or not _allowed_shop_url(url, list(profile("IN").sites)):
+                raise ProcurementError("Search fresh India prices before confirming marketplace selections.")
+            if store.casefold() == "amazon" and not _amazon_url(url, "amazon.in")[0]:
+                raise ProcurementError(f"{option['name']}: no direct Amazon.in product link. Search prices again or choose another store.")
         selected[key] = choice
+
+    if (pr.gap_report or {}).get("india_reference_prices"):
+        if not (pr.gap_report or {}).get("online_checked_at"):
+            raise ProcurementError("Check Indian marketplace prices before confirming selections.")
+        selected_total = 0.0
+        for key, choice in selected.items():
+            if choice.startswith("online:"):
+                store = choice.split(":", 1)[1]
+                selected_total += opts[key]["qty"] * next(x["price"] for x in opts[key]["online_all"] if x["store"] == store)
+        total = round(selected_total, 2)
+        level = _admin_gate(pr, role, total)
 
     deferred_items = [opts[key]["name"] for key, choice in selected.items() if choice == "none"]
     if settings.block_approval_on_gaps and deferred_items:
