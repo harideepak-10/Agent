@@ -37,7 +37,8 @@ export function validatePlan(raw, now = Date.now()) {
 }
 
 // All mutation is delegated to a deliberately narrow adapter. Never retry an add
-// or modify/delete pre-existing cart items. Uncertain actions halt the batch.
+// or modify/delete pre-existing cart items. Uncertain product identity or unsafe quantities halt the batch. A known
+// matching ASIN with an unreadable quantity stays pending for manual review.
 export async function processBatch(items, adapter, onProgress = () => {}, cancelled = () => false) {
   const out = [];
   let cart, stop = '', safeToOpenCart = true;
@@ -54,8 +55,12 @@ export async function processBatch(items, adapter, onProgress = () => {}, cancel
     const existing = cart.quantities[item.asin];
     if (existing !== undefined) {
       if (!Number.isInteger(existing) || existing <= 0) {
-        stop = 'A matching cart item has an unreadable quantity. Review before retrying.';
-        report(result(item, 'NEEDS_REVIEW', stop));
+        // The ASIN is already in the active cart. Never add it again merely
+        // because Amazon did not expose a readable quantity. Other distinct,
+        // approved products may still be safely prepared.
+        report(result(item, 'NEEDS_REVIEW',
+          'Matching ASIN is already in the cart, but its quantity could not be read. No duplicate was added; other approved products will be checked.',
+          {present_in_cart:true}));
       } else if (existing > item.quantity) {
         stop = 'The existing cart contains more units than approved. No quantity was changed.';
         report(result(item, 'NEEDS_REVIEW', stop, {cart_quantity:existing}));
@@ -66,6 +71,7 @@ export async function processBatch(items, adapter, onProgress = () => {}, cancel
       }
       continue;
     }
+    const beforeQuantities = cart.quantities;
     let attempt;
     try { attempt = await adapter.add(item); } catch {
       // A lost browser response may mean the click happened. Never repeat it.
@@ -90,8 +96,25 @@ export async function processBatch(items, adapter, onProgress = () => {}, cancel
     }
     const actual = cart.quantities[item.asin];
     const details = {available_stock:attempt.available_stock, attempted_quantity:attempt.attempted_quantity};
-    if (!Number.isInteger(actual) || actual <= 0 || actual > item.quantity || actual > attempt.attempted_quantity) {
-      stop = Object.keys(cart.quantities).length === 0 ? 'Amazon still shows an empty cart after the add attempt. Review the selected product in Amazon before retrying.' : 'The selected ASIN or quantity was not confirmed in the active cart. Check Amazon before retrying.';
+    const present = Object.hasOwn(cart.quantities, item.asin);
+    const unexpected = Object.keys(cart.quantities).filter(asin => asin !== item.asin && !Object.hasOwn(beforeQuantities, asin));
+    if (unexpected.length) {
+      stop = `Amazon showed unexpected new cart ASIN(s): ${unexpected.join(', ')}. Expected ${item.asin}. Review the active cart before retrying.`;
+      report(result(item, 'NEEDS_REVIEW', stop, details));
+      continue;
+    }
+    if (present && actual == null) {
+      report(result(item, 'NEEDS_REVIEW',
+        'Matching ASIN is in the active cart. Its quantity could not be read; no repeat add was sent. Other approved products will be checked.',
+        {...details, present_in_cart:true}));
+      continue;
+    }
+    if (!present || !Number.isInteger(actual) || actual <= 0 || actual > item.quantity || actual > attempt.attempted_quantity) {
+      stop = !present
+        ? (Object.keys(cart.quantities).length === 0
+          ? 'Amazon still shows an empty cart after the add attempt. Review the selected product in Amazon before retrying.'
+          : `Expected ASIN ${item.asin} was not found in the active cart. Check Amazon before retrying.`)
+        : `Amazon cart quantity ${actual} does not match the permitted quantity (up to ${Math.min(item.quantity, attempt.attempted_quantity)}). Review before retrying.`;
       report(result(item, 'NEEDS_REVIEW', stop, {...details, cart_quantity:Number.isInteger(actual)?actual:undefined}));
       continue;
     }
@@ -106,8 +129,27 @@ export async function processBatch(items, adapter, onProgress = () => {}, cancel
     let final;
     try { final = await adapter.inspectCart(); } catch { final = {status:'UNRECOGNIZED'}; }
     for (const row of out) {
-      if (!['VERIFIED','PARTIAL'].includes(row.status)) continue;
       const qty = final.status === 'READY' ? final.quantities[row.asin] : undefined;
+      // A later stable cart read may reveal the quantity of a matched row.
+      // Still enforce approved/attempted limits and never infer it.
+      if (row.status === 'NEEDS_REVIEW' && row.present_in_cart && final.status === 'READY') {
+        const allowed = Math.min(row.quantity, row.attempted_quantity ?? row.quantity);
+        if (Number.isInteger(qty) && qty > 0 && qty <= allowed) {
+          row.status = qty === row.quantity ? 'VERIFIED' : 'PARTIAL';
+          row.cart_quantity = qty; row.remaining_quantity = row.quantity - qty;
+          row.message = qty === row.quantity ? 'ASIN and requested quantity verified in the final active cart.' :
+            `Verified ${qty} of ${row.quantity} requested units; ${row.quantity - qty} still needed.`;
+        } else if (!Object.hasOwn(final.quantities,row.asin)) {
+          row.message = 'The matching ASIN was no longer visible during the final cart check. Review manually.';
+        } else if (Number.isInteger(qty) && qty > allowed) {
+          row.cart_quantity = qty;
+          row.message = `Cart shows ${qty} units, above the permitted quantity ${allowed}. Review manually.`;
+        } else {
+          row.message = 'Matching ASIN is present in the final active cart; quantity needs manual review. No duplicate add was sent.';
+        }
+        continue;
+      }
+      if (!['VERIFIED','PARTIAL'].includes(row.status)) continue;
       if (qty !== row.cart_quantity) {
         row.status = 'NEEDS_REVIEW'; row.message = 'Final cart check did not confirm the previously seen quantity.';
         delete row.cart_quantity; delete row.remaining_quantity;

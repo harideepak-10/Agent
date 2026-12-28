@@ -21,3 +21,7 @@ The extension has no Amazon credentials and uses in-memory Chrome session storag
 ## Tests (offline)
 
 `node --test chrome_extension/tests/*.test.mjs` exercises validation, batch orchestration, stock shortfall reporting, existing cart protection, and DOM guard behavior with fixtures. These are not live Amazon tests. Chromium integration and the production handoff require testing on the admin's actual Chrome profile after installation. Amazon page layout or controls can change; this extension is a demo prototype, not a promise of automated cart success.
+
+
+### Cart quantity verification
+The extension reads quantity from active, ASIN-matching cart rows, including numeric row quantity metadata, quantity steppers, and labeled controls. Conflicting or missing quantity evidence is never treated as success. If the exact ASIN is already present but quantity is unreadable, the item stays for manual review (no repeat add), and other distinct approved products can be processed. A missing or different ASIN, an unexpected new product, an excessive quantity, or a sign-in/security challenge still stops the batch.

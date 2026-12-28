@@ -57,3 +57,26 @@ test('actual content document reports expected and observed ASIN and refuses a m
   assert.equal(result.status,'UNRECOGNIZED');
   assert.match(result.message,/B000000001.*B000000002/);
 });
+
+test('active cart row data-quantity verifies the matched ASIN even without a native quantity control',()=>{
+  const row=el({'data-asin':selected.asin,'data-quantity':'2'});
+  setup({path:'/gp/cart/view.html',active:el({}, {},{[activeRows]:[row]})});
+  assert.deepEqual(amazonPage('cart'),{status:'READY',quantities:{[selected.asin]:2}});
+});
+test('conflicting active row quantity evidence remains unverified',()=>{
+  const row=el({'data-asin':selected.asin,'data-quantity':'2'},{},{[quantityControl]:[el({}, {value:'1'})]});
+  setup({path:'/gp/cart/view.html',active:el({}, {},{[activeRows]:[row]})});
+  assert.equal(amazonPage('cart').quantities[selected.asin],null);
+});
+test('nested cart rows with the same ASIN are counted once, distinct rows not combined',()=>{
+  const child=el({'data-asin':selected.asin});
+  const parent=el({'data-asin':selected.asin,'data-quantity':'2'},{contains(x){return x===this||x===child}});
+  setup({path:'/gp/cart/view.html',active:el({}, {},{[activeRows]:[parent,child]})});
+  assert.equal(amazonPage('cart').quantities[selected.asin],2);
+});
+test('newer quantity stepper accessible label is read from the relevant active row only',()=>{
+  const selector='.a-stepper [data-a-selector="value"], .sc-quantity-stepper [data-a-selector="value"], .sc-action-quantity [aria-valuenow], .sc-quantity [aria-valuenow], [data-a-selector="quantity-stepper"] [aria-valuenow], [data-a-selector="quantity"] [aria-valuenow], .sc-action-quantity button[aria-label], .sc-quantity button[aria-label], .sc-quantity-stepper button[aria-label], .sc-action-quantity .a-button-text, .sc-quantity .a-button-text, .sc-quantity-stepper .a-button-text';
+  const row=el({'data-asin':selected.asin},{},{[selector]:[el({'aria-label':'Quantity: 2'}),el({'aria-label':'Increase quantity by 1'})]});
+  setup({path:'/gp/cart/view.html',active:el({}, {},{[activeRows]:[row]})});
+  assert.equal(amazonPage('cart').quantities[selected.asin],2);
+});

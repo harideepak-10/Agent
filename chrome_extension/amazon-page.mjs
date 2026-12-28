@@ -31,7 +31,11 @@ export function amazonPage(mode, item = null, expected = null) {
     const active = document.querySelector('#sc-active-cart');
     const empty = firstVisible('#sc-empty-cart, #sc-empty-cart-body, #sc-active-cart .sc-empty-cart, #sc-active-cart .sc-your-amazon-cart-is-empty') ||
       all('h1,h2').find(el=>visible(el)&&el.innerText.trim()==='Your Amazon Cart is empty');
-    const rows = active ? all('.sc-list-item[data-asin], [data-itemtype="active"][data-asin], [data-item-index][data-asin], [data-itemid][data-asin], [data-item-id][data-asin]', active).filter(visible) : [];
+    const candidates = active ? all('.sc-list-item[data-asin], [data-itemtype="active"][data-asin], [data-item-index][data-asin], [data-itemid][data-asin], [data-item-id][data-asin]', active).filter(visible) : [];
+    // Several Amazon cart layouts put product identifiers on both the row
+    // and an inner wrapper. Count a nested matching wrapper only once.
+    const rows = candidates.filter(row => !candidates.some(parent =>
+      parent !== row && parent.getAttribute('data-asin')?.toUpperCase() === row.getAttribute('data-asin')?.toUpperCase() && parent.contains(row)));
     if ((!active || !rows.length) && !empty) return {status:'UNRECOGNIZED',message:'The active cart layout was not ready or recognizable.'};
     if (empty && rows.length) return {status:'UNRECOGNIZED',message:'Cart contents are inconsistent; review manually.'};
     const quantities = {};
@@ -39,11 +43,26 @@ export function amazonPage(mode, item = null, expected = null) {
       const asin = row.getAttribute('data-asin')?.toUpperCase();
       if (!/^[A-Z0-9]{10}$/.test(asin || '')) return {status:'UNRECOGNIZED',message:'An active cart row lacks a valid ASIN; review manually.'};
       const values = new Set();
+      const addValue = value => {
+        // Only quantity-specific elements or metadata from this active row.
+        // Never infer quantity from price, number of cart lines or the request.
+        const label = String(value ?? '').trim().match(/^(?:qty|quantity)\s*:?\s*([1-9]\d*)$/i);
+        const n = number(label ? label[1] : value);
+        if (n) values.add(n);
+      };
+      addValue(row.getAttribute('data-quantity'));
       for (const input of all('select[name="quantity"], input[name="quantity"], input[data-a-id="quantity"], input[data-a-selector="quantity"]',row)) {
-        const n=number(input.value); if(n) values.add(n);
+        addValue(input.value);
       }
       for (const el of all('[data-a-selector="quantity"] [data-a-selector="value"], [data-a-selector="quantity-stepper"] [data-a-selector="value"], .sc-action-quantity [data-a-selector="value"], .sc-quantity [data-a-selector="value"], .sc-action-quantity .a-dropdown-prompt, .sc-quantity .a-dropdown-prompt',row).filter(visible)) {
-        const n=number(el.innerText); if(n) values.add(n);
+        addValue(el.innerText);
+      }
+      // Amazon also renders the quantity in stepper controls, accessible
+      // labels, and row-specific quantity widgets rather than a select.
+      for (const el of all('.a-stepper [data-a-selector="value"], .sc-quantity-stepper [data-a-selector="value"], .sc-action-quantity [aria-valuenow], .sc-quantity [aria-valuenow], [data-a-selector="quantity-stepper"] [aria-valuenow], [data-a-selector="quantity"] [aria-valuenow], .sc-action-quantity button[aria-label], .sc-quantity button[aria-label], .sc-quantity-stepper button[aria-label], .sc-action-quantity .a-button-text, .sc-quantity .a-button-text, .sc-quantity-stepper .a-button-text',row).filter(visible)) {
+        addValue(el.innerText);
+        addValue(el.getAttribute('aria-valuenow'));
+        addValue(el.getAttribute('aria-label'));
       }
       quantities[asin] = Object.hasOwn(quantities,asin) || values.size!==1 ? null : [...values][0];
     }
