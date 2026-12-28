@@ -64,7 +64,7 @@ async def _visible(page, selector: str) -> bool:
 async def _challenge_present(page) -> bool:
     """Only treat visible challenge controls or challenge URLs as a challenge."""
     path = urlparse(page.url or "").path.lower()
-    if path.startswith("/ap/") or any(part in path for part in ("/errors/validatecaptcha", "/captcha", "/robot-check")):
+    if path.startswith(("/ap/", "/ax/")) or any(part in path for part in ("/errors/validatecaptcha", "/captcha", "/robot-check")):
         return True
 
     challenge_selectors = (
@@ -74,6 +74,9 @@ async def _challenge_present(page) -> bool:
         "#ap_email",
         "#ap_password",
         "#auth-mfa-otpcode",
+        "input[autocomplete='one-time-code']",
+        "input[name='otpCode']",
+        "#approvalPollingPage",
     )
     for selector in challenge_selectors:
         if await _visible(page, selector):
@@ -110,8 +113,7 @@ def _classify_account_label(label: str) -> str:
 
 
 def _on_amazon(page, domain: str) -> bool:
-    url = urlparse(page.url or "")
-    return url.scheme == "https" and url.hostname in (domain, f"www.{domain}")
+    return _safe_amazon_origin(page.url or "", domain)
 
 
 def _safe_amazon_origin(url: str, domain: str) -> bool:
@@ -437,6 +439,13 @@ def _merge_cart_verification(attempt: dict, verified: dict) -> dict:
     result["cart_quantity"] = actual
     result.pop("remaining_quantity", None)
     if not isinstance(actual, int) or actual < 0:
+        stock = result.get("available_stock")
+        if verified["status"] == "NOT_VERIFIED":
+            result["message"] = (
+                (f"Amazon reported only {stock} unit(s) in stock. " if stock is not None and stock < requested else "")
+                + "The selected ASIN was not found in the active cart after verification. "
+                  "No units can be confirmed; check the cart before retrying."
+            )
         return result
     if (verified["status"] == "QUANTITY_MISMATCH" and 0 < actual < requested
             and actual <= attempt.get("attempted_quantity", requested)):
@@ -458,19 +467,119 @@ def _merge_cart_verification(attempt: dict, verified: dict) -> dict:
     return result
 
 
+# Positive evidence that Amazon has finished the normal Add to Cart action.
+# These are only timing signals; the active cart ASIN + quantity is still
+# the sole source of truth about whether anything was added.
+_ADD_CONFIRMATIONS = (
+    "#attachDisplayAddBaseAlert:visible",
+    "#sw-atc-details-single-container:visible",
+    "#NATC_SMART_WAGON_CONF_MSG_SUCCESS:visible",
+    "#huc-v2-order-row-confirm-text:visible",
+    "#add-to-cart-confirmation:visible",
+)
+_CART_PATH = "/gp/cart/view.html"
+_CART_ROW_BASE = (
+    "#sc-active-cart :is(.sc-list-item[data-asin], [data-itemtype='active'][data-asin], "
+    "[data-item-index][data-asin], [data-itemid][data-asin], [data-item-id][data-asin])"
+)
+_CART_ROWS = f"{_CART_ROW_BASE}:visible"
+_CART_EMPTY = (
+    "#sc-empty-cart", "#sc-empty-cart-body",
+    "#sc-active-cart .sc-your-amazon-cart-is-empty",
+    "#sc-active-cart .sc-empty-cart",
+    '#sc-active-cart :text-is("Your Amazon Cart is empty")',
+    'h1:text-is("Your Amazon Cart is empty"), h2:text-is("Your Amazon Cart is empty")',
+)
+_CART_QUANTITY_INPUT = "select[name='quantity'], input[name='quantity'], input[data-a-id='quantity'], input[data-a-selector='quantity']"
+_CART_QUANTITY_TEXT = (
+    "[data-a-selector='quantity'] [data-a-selector='value']:visible",
+    "[data-a-selector='quantity-stepper'] [data-a-selector='value']:visible",
+    ".sc-action-quantity [data-a-selector='value']:visible",
+    ".sc-quantity [data-a-selector='value']:visible",
+    ".sc-action-quantity .a-dropdown-prompt:visible",
+    ".sc-quantity .a-dropdown-prompt:visible",
+)
+
+
+async def _wait_after_add(page, domain: str) -> str:
+    """Wait for normal UI acknowledgement before leaving an asynchronous add.
+
+    No extra add clicks or checkout actions. An unacknowledged click is an
+    uncertain operation and must be verified in the cart before proceeding.
+    """
+    for _ in range(11):
+        if not _on_amazon(page, domain):
+            return "unexpected_destination"
+        if await _challenge_present(page) or _classify_account_label(await _account_label(page)) == "signed_out":
+            return "challenge"
+        if urlparse(page.url or "").path == _CART_PATH:
+            return "cart_opened"
+        for selector in _ADD_CONFIRMATIONS:
+            if await _visible(page, selector):
+                return "observed"
+        await page.wait_for_timeout(600)
+    return "not_observed"
+
+
+def _positive_quantity(value) -> int | None:
+    text = str(value or "").strip()
+    if re.fullmatch(r"[0-9]+", text) and int(text) > 0:
+        return int(text)
+    return None
+
+
+async def _read_cart_quantity(row) -> int | None:
+    """Read the current active-row quantity, including the newer stepper UI.
+
+    A stale HTML attribute, unrelated dropdown, hidden recommendation or
+    ambiguous quantity is not evidence of an actual cart quantity.
+    """
+    values = set()
+    control = row.locator(_CART_QUANTITY_INPUT)
+    for i in range(await control.count()):
+        candidate = control.nth(i)
+        try:
+            qty = _positive_quantity(await candidate.input_value(timeout=1500))
+            if qty is not None:
+                values.add(qty)
+        except Exception:
+            continue
+    for selector in _CART_QUANTITY_TEXT:
+        controls = row.locator(selector)
+        for i in range(await controls.count()):
+            try:
+                qty = _positive_quantity(await controls.nth(i).inner_text(timeout=1500))
+                if qty is not None:
+                    values.add(qty)
+            except Exception:
+                continue
+    return next(iter(values)) if len(values) == 1 else None
+
+
+async def _cart_layout_ready(page) -> bool:
+    # An active-cart container alone can appear while Amazon is still loading
+    # its items. Require actual active rows or an explicit empty-cart marker.
+    for selector in _CART_EMPTY:
+        if await _visible(page, selector):
+            return True
+    return await _visible(page, "#sc-active-cart") and await page.locator(_CART_ROWS).count() > 0
+
+
 async def _add_one(page, item: dict, domain: str) -> dict:
     asin = str(item["asin"]).upper()
     product_url = str(item["product_url"])
     quantity = int(item["quantity"])
     parsed = urlparse(product_url)
 
-    if parsed.scheme != "https" or parsed.hostname not in (domain, f"www.{domain}"):
+    if not _safe_amazon_origin(product_url, domain):
         raise AmazonBrowserError(f"Refusing non-{domain} product URL for ASIN {asin}.")
     if not re.search(rf"/(?:dp|gp/product)/{re.escape(asin)}(?:/|$)", parsed.path):
         raise AmazonBrowserError(f"Product URL does not match ASIN {asin}.")
 
-    await page.goto(product_url, wait_until="domcontentloaded", timeout=45000)
+    response = await page.goto(product_url, wait_until="domcontentloaded", timeout=45000)
     await page.wait_for_timeout(1200)
+    if response is not None and response.status >= 400:
+        raise AmazonBrowserError(f"Amazon product page returned HTTP {response.status}. No add action was attempted for {asin}.")
 
     if await _challenge_present(page) or _classify_account_label(await _account_label(page)) == "signed_out":
         return {
@@ -486,6 +595,18 @@ async def _add_one(page, item: dict, domain: str) -> dict:
             "asin": asin, "item_name": item["item_name"], "quantity": quantity,
             "status": "MANUAL_REVIEW", "message": "Amazon redirected away from the selected product. No item was added.",
         }
+
+    # A redirected/selected variant can expose a different ASIN in the buy box
+    # even when the original URL still contains the approved ASIN.
+    variant = page.locator("input#ASIN, #addToCart input[name='ASIN']")
+    for i in range(await variant.count()):
+        try:
+            active_asin = (await variant.nth(i).input_value(timeout=1500)).strip().upper()
+        except Exception:
+            continue
+        if re.fullmatch(r"[A-Z0-9]{10}", active_asin) and active_asin != asin:
+            return {"asin": asin, "item_name": item["item_name"], "quantity": quantity,
+                    "status": "MANUAL_REVIEW", "message": "Amazon is showing a different product variant. No item was added."}
 
     add_button = page.locator("#add-to-cart-button")
     stock = await _visible_stock_limit(page)
@@ -541,56 +662,71 @@ async def _add_one(page, item: dict, domain: str) -> dict:
     if target < quantity and stock is None:
         base["offered_quantity"] = target
 
+    if not await add_button.first.is_enabled(timeout=5000):
+        return {**base, "status": "UNAVAILABLE_OR_REVIEW",
+                "message": "Amazon disabled Add to Cart. No units were added."}
+    if await _challenge_present(page) or not _on_amazon(page, domain):
+        return {**base, "status": "MANUAL_ACTION_REQUIRED",
+                "message": "Amazon requested verification before the add action. No units were added."}
     try:
-        if not await add_button.first.is_enabled(timeout=5000):
-            raise AmazonBrowserError("Add to Cart is disabled on the Amazon product page.")
         await add_button.first.click(timeout=10000)
-        await page.wait_for_timeout(1800)
+        acknowledgement = await _wait_after_add(page, domain)
     except Exception as exc:
-        logger.warning("Amazon Add to Cart action failed: %s", type(exc).__name__)
-        return {
-            **base, "status": "ADD_FAILED",
-            "message": "Add to Cart could not be confirmed. Review the actual cart before retrying.",
-        }
+        logger.warning("Amazon Add to Cart action uncertain: %s", type(exc).__name__)
+        if not _on_amazon(page, domain) or await _challenge_present(page):
+            return {**base, "status": "MANUAL_ACTION_REQUIRED",
+                    "message": "Amazon requested verification or opened an unexpected page. Review the cart manually."}
+        # A click timeout is not proof that the server rejected the add.
+        # Inspect the cart read-only; never issue a second click.
+        return {**base, "status": "ADD_ATTEMPTED", "add_confirmation": "uncertain",
+                "message": "Amazon did not acknowledge the add action. Checking the actual cart before any further action."}
 
-    if await _challenge_present(page):
+    if acknowledgement in ("challenge", "unexpected_destination"):
         return {
             **base, "status": "MANUAL_ACTION_REQUIRED",
-            "message": "Amazon requested verification after the add action. Review the cart before retrying.",
+            "message": "Amazon requested verification or opened an unexpected page. Review the cart before retrying.",
         }
 
+    logger.info("Amazon Add to Cart acknowledgement: %s (ASIN %s, attempted quantity %d)",
+                acknowledgement, asin, target)
     return {
-        **base, "status": "ADD_ATTEMPTED",
+        **base, "status": "ADD_ATTEMPTED", "add_confirmation": acknowledgement,
         "message": "Add to Cart was clicked; cart verification is pending.",
     }
 
 
 async def _verify_cart(page, items: list[dict], domain: str) -> list[dict]:
-    await page.goto(f"https://www.{domain}/gp/cart/view.html", wait_until="domcontentloaded", timeout=45000)
-    await page.wait_for_timeout(1200)
+    response = await page.goto(f"https://www.{domain}{_CART_PATH}", wait_until="domcontentloaded", timeout=45000)
+    if response is not None and response.status >= 400:
+        raise AmazonBrowserError(f"Amazon cart returned HTTP {response.status}. Cart contents could not be verified.")
 
-    if await _challenge_present(page) or _classify_account_label(await _account_label(page)) == "signed_out":
-        return [
-            {
-                "asin": str(item["asin"]).upper(), "item_name": item["item_name"], "quantity": item["quantity"],
-                "status": "MANUAL_ACTION_REQUIRED",
-                "message": "Amazon requires manual sign-in or verification before cart contents can be checked.",
-            }
-            for item in items
-        ]
-
-    if not _on_amazon(page, domain) or urlparse(page.url or "").path != "/gp/cart/view.html":
-        raise AmazonBrowserError("Amazon redirected away from the cart. Cart contents could not be verified.")
-
-    if not any([await _visible(page, selector) for selector in (
-        "#sc-active-cart", "#sc-empty-cart"
-    )]):
-        raise AmazonBrowserError("Amazon cart layout could not be recognized. No further cart action was attempted.")
+    # Wait for active rows or an explicit empty state instead of reading an
+    # incomplete shell. Stop immediately on a sign-in/challenge page.
+    ready = False
+    previous_ready = False
+    for _ in range(11):
+        if await _challenge_present(page) or _classify_account_label(await _account_label(page)) == "signed_out":
+            return [
+                {"asin": str(item["asin"]).upper(), "item_name": item["item_name"], "quantity": item["quantity"],
+                 "status": "MANUAL_ACTION_REQUIRED",
+                 "message": "Amazon requires manual sign-in or verification before cart contents can be checked."}
+                for item in items
+            ]
+        if not _on_amazon(page, domain) or urlparse(page.url or "").path != _CART_PATH:
+            raise AmazonBrowserError("Amazon redirected away from the cart. Cart contents could not be verified.")
+        current_ready = await _cart_layout_ready(page)
+        if current_ready and previous_ready:
+            ready = True
+            break
+        previous_ready = current_ready
+        await page.wait_for_timeout(500)
+    if not ready:
+        raise AmazonBrowserError("Amazon cart layout could not be recognized or was still loading. No further cart action was attempted.")
 
     results = []
     for item in items:
         asin = str(item["asin"]).upper()
-        row = page.locator(f"#sc-active-cart [data-asin='{asin}']:visible")
+        row = page.locator(f"{_CART_ROW_BASE}[data-asin='{asin}']:visible")
         try:
             count = await row.count()
         except Exception:
@@ -610,19 +746,12 @@ async def _verify_cart(page, items: list[dict], domain: str) -> list[dict]:
             })
             continue
 
-        actual_qty = None
         try:
-            qty_control = row.first.locator(
-                "select[name='quantity'], input[name='quantity'], input[data-a-id='quantity']"
-            )
-            if await qty_control.count():
-                actual_qty = await qty_control.first.input_value(timeout=3000)
-            elif await row.first.locator(".a-dropdown-prompt:visible").count():
-                actual_qty = (await row.first.locator(".a-dropdown-prompt:visible").first.inner_text(timeout=3000)).strip()
+            actual_qty = await _read_cart_quantity(row.first)
         except Exception:
             actual_qty = None
 
-        if actual_qty is None or not str(actual_qty).isdigit():
+        if actual_qty is None:
             status = "PRESENT_QUANTITY_UNVERIFIED"
             message = "ASIN is visible in the cart, but its quantity could not be confirmed. Review manually."
             cart_quantity = None
@@ -639,6 +768,29 @@ async def _verify_cart(page, items: list[dict], domain: str) -> list[dict]:
             "asin": asin, "item_name": item["item_name"], "quantity": item["quantity"],
             "cart_quantity": cart_quantity, "status": status, "message": message,
         })
+    return results
+
+
+async def _verify_after_add(page, items: list[dict], domain: str) -> list[dict]:
+    """Read the cart up to three times if an attempted add is not yet visible.
+
+    This does not click Add to Cart again, mutate quantities, or retry a
+    challenge. An unresolved result remains a manual-review result.
+    """
+    results = await _verify_cart(page, items, domain)
+    attempted = {str(item["asin"]).upper() for item in items if item.get("status") == "ADD_ATTEMPTED"}
+    for _ in range(2):
+        if any(r["status"] == "MANUAL_ACTION_REQUIRED" for r in results):
+            break
+        if not any(r["asin"] in attempted and r["status"] in ("NOT_VERIFIED", "PRESENT_QUANTITY_UNVERIFIED")
+                   for r in results):
+            break
+        await page.wait_for_timeout(900)
+        if not _on_amazon(page, domain) or await _challenge_present(page):
+            return [{**r, "status": "MANUAL_ACTION_REQUIRED", "cart_quantity": None,
+                     "message": "Amazon requested verification or opened an unexpected page. Review the cart manually."}
+                    for r in results]
+        results = await _verify_cart(page, items, domain)
     return results
 
 
@@ -763,16 +915,29 @@ async def _run_cart(items, amazon_domain, recover_auth, before_mutation, on_auth
                             stopped = True
                         continue
                     result = await _add_one(page, item, amazon_domain)
+                    # If Amazon did not acknowledge the click, inspect this
+                    # item now rather than navigate to a different product.
+                    # Further items may proceed only after positive evidence.
+                    if (len(items) > 1 and result["status"] == "ADD_ATTEMPTED"
+                            and result.get("add_confirmation") in ("uncertain", "not_observed")):
+                        if _on_amazon(page, amazon_domain) and not await _challenge_present(page):
+                            checked = await _verify_after_add(page, [result], amazon_domain)
+                            result = _merge_cart_verification(result, checked[0])
+                        else:
+                            result = {**result, "status": "MANUAL_ACTION_REQUIRED",
+                                      "message": "Amazon requested verification. Review the cart before retrying."}
                     outcomes.append(result)
-                    if result["status"] not in ("ADD_ATTEMPTED", "OUT_OF_STOCK", "UNAVAILABLE_OR_REVIEW"):
+                    if result["status"] not in ("ADD_ATTEMPTED", "VERIFIED_IN_CART", "PARTIALLY_VERIFIED_IN_CART",
+                                                "OUT_OF_STOCK", "UNAVAILABLE_OR_REVIEW"):
                         stopped = True
 
                 # Never navigate past a security challenge to inspect the cart.
-                if not any(item["status"] == "MANUAL_ACTION_REQUIRED" for item in outcomes) and not await _challenge_present(page):
+                if (not any(item["status"] == "MANUAL_ACTION_REQUIRED" for item in outcomes)
+                        and _on_amazon(page, amazon_domain) and not await _challenge_present(page)):
                     attempted = [item for item in outcomes if item["status"] in (
                         "ADD_ATTEMPTED", "VERIFIED_IN_CART", "PARTIALLY_VERIFIED_IN_CART")]
                     if attempted:
-                        verified = await _verify_cart(page, attempted, amazon_domain)
+                        verified = await _verify_after_add(page, attempted, amazon_domain)
                         by_asin = {item["asin"]: item for item in verified}
                         outcomes = [_merge_cart_verification(item, by_asin[item["asin"]])
                                     if item["asin"] in by_asin else item for item in outcomes]
