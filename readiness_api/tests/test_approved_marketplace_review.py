@@ -5,7 +5,7 @@ from tests.test_flow import VILLA, checklist, full_inspection
 
 class IndiaSearch(AnthropicClient):
     calls = 0
-    url = "https://www.amazon.in/Exact-Kettle/dp/B000000001/ref=abc"
+    url = "https://www.amazon.in/Exact-Kettle/dp/B000000001/ref=abc?th=1&psc=1"
 
     def __init__(self):
         pass
@@ -71,6 +71,7 @@ def test_confirm_and_chrome_plan_use_same_comparison_listing(client, monkeypatch
         "quantity": int(line["qty"]),
     }]})
     assert cart.status_code == 200, cart.text
+    assert cart.json()["items"][0]["product_url"] == IndiaSearch.url
     assert cart.json()["items"][0]["asin"] == "B000000001"
     assert cart.json()["items"][0]["quantity"] == line["qty"]
     assert len(cart.json()["items"]) == 1

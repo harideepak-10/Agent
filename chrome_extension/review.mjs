@@ -11,7 +11,10 @@ function render(results=[]) {
   for(const item of plan.items){
     const row=document.createElement('tr'), info=document.createElement('td'), qty=document.createElement('td'), status=document.createElement('td');
     const name=document.createElement('strong'), asin=document.createElement('small');
-    name.textContent=item.item_name; asin.textContent=item.asin; info.append(name,asin); qty.textContent=String(item.quantity);
+    name.textContent=item.item_name; asin.textContent=item.asin;
+    const link=document.createElement('a');
+    link.href=item.product_url; link.textContent='View approved listing'; link.target='_blank';link.rel='noopener noreferrer';
+    info.append(name,asin,link); qty.textContent=String(item.quantity);
     const r=byAsin.get(item.asin);
     row.dataset.status=r?.status || 'PENDING';
     const label=document.createElement('strong'), detail=document.createElement('small');

@@ -10,6 +10,10 @@ export const isAmazon = url => {
       !u.port && !u.username && !u.password;
   } catch { return false; }
 };
+export function productAsin(url) {
+  if (typeof url !== 'string' || !url || /[\s\\]/.test(url) || !isAmazon(url)) return null;
+  return new URL(url).pathname.match(/^\/(?:-\/[a-z-]+\/)?(?:(?:[^/]+\/)?dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})(?:\/|$)/i)?.[1]?.toUpperCase() || null;
+}
 export function validatePlan(raw, now = Date.now()) {
   if (!raw || raw.version !== 1 || !Number.isSafeInteger(raw.request_id) || raw.request_id <= 0 ||
       !Number.isFinite(raw.expires_at) || raw.expires_at * 1000 <= now || raw.expires_at * 1000 > now + 660_000 ||
@@ -21,7 +25,7 @@ export function validatePlan(raw, now = Date.now()) {
     if (!item || typeof item.item_name !== 'string' || item.item_name.length < 2 || item.item_name.length > 200 ||
         typeof item.asin !== 'string' || !/^[A-Z0-9]{10}$/.test(item.asin) ||
         !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 50 ||
-        item.product_url !== `https://www.amazon.in/dp/${item.asin}`) {
+        typeof item.product_url !== 'string' || item.product_url.length > 1000 || productAsin(item.product_url) !== item.asin) {
       throw new Error('The list contains an invalid product, link or quantity.');
     }
     const name = item.item_name.trim().toLowerCase();

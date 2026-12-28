@@ -1,11 +1,9 @@
-import {CART_URL, isAmazon} from './core.mjs';
+import {CART_URL, isAmazon, productAsin} from './core.mjs';
 
 // Chrome can still report the old, completed document immediately after tabs.update
 // or while an Add to Cart submission is navigating. Never act on that document.
 export const isCartUrl = url => isAmazon(url) && /^\/(?:gp\/cart\/view\.html|cart(?:\/view\.html)?)(?:\/ref=[^/]+)?\/?$/i.test(new URL(url).pathname);
-export const isProductUrl = (url, asin) => isAmazon(url) &&
-  /^[A-Z0-9]{10}$/.test(asin || '') &&
-  new RegExp(`/(?:dp|gp/product)/${asin}(?:/|$)`).test(new URL(url).pathname);
+export const isProductUrl = (url, asin) => /^[A-Z0-9]{10}$/.test(asin || '') && productAsin(url)===asin;
 const isBlockedUrl = url => isAmazon(url) &&
   /^(?:\/(?:ap|ax)\/)|captcha|robot-check|checkout|buy-now|\/gp\/buy\//i.test(new URL(url).pathname);
 const ready = tab => tab.status === 'complete' && isAmazon(tab.url || '') &&
@@ -27,7 +25,7 @@ export function createBrowserFlow({getTab, updateTab, execute, sleep,
   function invalid(t) {
     return t && t.url && t.url !== 'about:blank' && !isAmazon(t.url);
   }
-  async function navigate(url, matches) {
+  async function navigate(url, matches, expectedAsin=null) {
     if(!isAmazon(url)) return blocked('Invalid Amazon destination.');
     const before=await tab();
     if(!before) return blocked('The managed Amazon tab was closed.');
@@ -36,16 +34,21 @@ export function createBrowserFlow({getTab, updateTab, execute, sleep,
     initial=false;
     try { await updateTab(url); }
     catch { return blocked('Chrome could not open the requested Amazon page.'); }
-    let consecutive=0;
+    let consecutive=0, lastTab=null;
     for(let i=0;i<navigationPolls;i++){
       const t=await tab();
       if(!t) return blocked('The managed Amazon tab was closed.');
+      lastTab=t;
       if(invalid(t)) return blocked('The managed tab left Amazon.in. No further action was sent.');
       if(ready(t) && isBlockedUrl(t.url)) return blocked('Amazon opened sign-in, verification or checkout. Review the managed tab manually.');
       if(ready(t) && matches(t.url)) {
         if(++consecutive>=2) return {status:'READY'};
       } else consecutive=0;
       await pause();
+    }
+    if(expectedAsin && lastTab && ready(lastTab)) {
+      const observed=productAsin(lastTab.url);
+      return unreadable(`Expected ASIN ${expectedAsin}; Amazon opened ${observed || 'a page without a recognized product ASIN'}. No add was sent.`);
     }
     return unreadable('Amazon did not finish opening the expected page. Check the managed tab before retrying.');
   }
@@ -123,13 +126,35 @@ export function createBrowserFlow({getTab, updateTab, execute, sleep,
     return unreadable(lastReason || 'The active Amazon cart could not be read after waiting. Check the managed tab before retrying.');
   }
 
+  async function waitForProduct(item) {
+    let last=null;
+    for(let i=0;i<guardPolls;i++){
+      const t=await tab();
+      if(!t) return blocked('The managed Amazon tab was closed.');
+      if(invalid(t)) return blocked('The managed tab left Amazon.in. No further action was sent.');
+      if(ready(t) && isBlockedUrl(t.url)) return blocked('Amazon opened sign-in, verification or checkout. Review the managed tab manually.');
+      if(ready(t) && isProductUrl(t.url,item.asin)){
+        try {
+          last=await execute('identity',item);
+          if(last?.status==='BLOCKED' || last?.status==='PRODUCT_READY') return last;
+        } catch { /* Frame was replaced; retry only this read-only check. */ }
+      } else if(ready(t)) {
+        last=unreadable(`Expected ASIN ${item.asin}; Amazon opened ${productAsin(t.url) || 'a page without a recognized product ASIN'}. No add was sent.`);
+      }
+      await pause();
+    }
+    return last?.status==='UNRECOGNIZED' ? last : unreadable(`Could not confirm ASIN ${item.asin} in the displayed product document. No add was sent.`);
+  }
+
   async function add(item) {
     if(cancelled()) return {status:'NEEDS_REVIEW',message:'Stopped before next add.'};
     onItem(item);
-    const nav=await navigate(item.product_url,url=>isProductUrl(url,item.asin));
+    const nav=await navigate(item.product_url,url=>isProductUrl(url,item.asin),item.asin);
     if(nav.status!=='READY') return nav;
     const check=await guard();
     if(!['PENDING','ACKNOWLEDGED'].includes(check.status)) return check;
+    const identity=await waitForProduct(item);
+    if(identity.status!=='PRODUCT_READY') return identity;
     // Both prepare and click additionally validate the actual ASIN and buy box.
     let prepared;
     try { prepared=await execute('prepare',item); }
@@ -138,7 +163,7 @@ export function createBrowserFlow({getTab, updateTab, execute, sleep,
     await sleep(600);
     if(cancelled()) return {status:'NEEDS_REVIEW',message:'Stopped before the add click.'};
     const t=await tab();
-    if(!t || !ready(t) || !isProductUrl(t.url,item.asin)) return unreadable('The selected product page changed before the add. No click was sent.');
+    if(!t || !ready(t) || !isProductUrl(t.url,item.asin)) return unreadable(`Expected ASIN ${item.asin}; the product page changed to ${productAsin(t?.url) || 'a different page'} before the add. No click was sent.`);
     let attempt;
     try { attempt=await execute('click',item,prepared.attempted_quantity); }
     catch {

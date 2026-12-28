@@ -13,11 +13,13 @@ import httpx
 
 from ..config import settings
 
-ASIN_RE = re.compile(r"(?:/dp/|/gp/product/)([A-Z0-9]{10})(?:[/?]|$)", re.I)
+ASIN_RE = re.compile(r"^/(?:-/[a-z-]+/)?(?:(?:[^/]+/)?dp|gp/product|gp/aw/d)/([A-Z0-9]{10})(?:/|$)", re.I)
 AMAZON_HOSTS = {"amazon.in", "www.amazon.in"}
 
 
 def _amazon_url(value: str, amazon_domain: str = "amazon.in") -> tuple[str | None, str | None]:
+    if not isinstance(value, str) or not value or len(value) > 1000 or re.search(r"[\s\\]", value):
+        return None, None
     domain = str(amazon_domain or "amazon.in").lower().removeprefix("www.")
     allowed_hosts = {domain, f"www.{domain}"}
     try:

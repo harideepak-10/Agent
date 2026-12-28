@@ -4,11 +4,23 @@ export function isAmazonStore(choice) {
   return typeof choice === "string" && /^online:.*amazon/i.test(choice);
 }
 
+// Accept only direct Amazon.in product routes, including localized/mobile
+// versions; never treat a search query, redirect or checkout URL as a product.
+export function amazonProductAsin(value) {
+  try {
+    if (typeof value !== "string" || !value || value.length > 1000 || /[\s\\]/.test(value)) return null;
+    const link = new URL(value);
+    if (link.protocol !== "https:" || link.username || link.password || link.port ||
+        !["amazon.in", "www.amazon.in"].includes(link.hostname)) return null;
+    return link.pathname.match(/^\/(?:-\/[a-z-]+\/)?(?:(?:[^/]+\/)?dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})(?:\/|$)/i)?.[1]?.toUpperCase() || null;
+  } catch { return null; }
+}
+
 export function cartSelection(row, product) {
   const quantity = Number(row.qty);
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > 50 ||
       !product || !/^[A-Z0-9]{10}$/.test(product.asin || "") ||
-      product.url !== `https://www.amazon.in/dp/${product.asin}`) return null;
+      amazonProductAsin(product.url) !== product.asin) return null;
   return { item_name: row.name, asin: product.asin, product_url: product.url, quantity };
 }
 
@@ -61,22 +73,15 @@ export async function searchAmazonRows(rows, search, onProgress = () => {}) {
   return { results, failed, selected: topAmazonMatches(rows, results) };
 }
 
-// Preserve the exact approved catalogue-to-marketplace match. The Chrome
-// extension uses the canonical URL for the same ASIN, not a newly searched item.
+// Keep the approved price comparison URL verbatim, including its listing
+// and variant parameters. ASIN is validated independently.
 export function approvedAmazonProduct(row) {
-  try {
-    const link = new URL(row.buy_url);
-    if (link.protocol !== "https:" || link.username || link.password ||
-        (link.port && link.port !== "443") ||
-        !["amazon.in", "www.amazon.in"].includes(link.hostname.toLowerCase())) return null;
-    const asin = link.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/i)?.[1]?.toUpperCase();
-    if (!asin) return null;
-    return {
-      asin, url: `https://www.amazon.in/dp/${asin}`,
-      original_url: row.buy_url, title: row.note || row.name,
-      price: row.unit_price_quoted,
-    };
-  } catch { return null; }
+  const asin = amazonProductAsin(row.buy_url);
+  if (!asin) return null;
+  return {
+    asin, url: row.buy_url, original_url: row.buy_url,
+    title: row.note || row.name, price: row.unit_price_quoted,
+  };
 }
 
 export function approvedAmazonReview(rows) {

@@ -27,7 +27,7 @@ test('manual sign-in or captcha stops before any add',()=>{setup({named:false});
 test('foreign origin rejected',()=>{setup({hostname:'amazon.in.evil.test'});assert.equal(amazonPage('prepare',selected).status,'BLOCKED');});
 test('one explicit in-stock unit with no selector can be added once',()=>{const button=product({stock:'Only 1 left in stock'});const r=amazonPage('prepare',selected);assert.equal(r.attempted_quantity,1);assert.equal(r.available_stock,1);assert.equal(amazonPage('click',selected,1).status,'ATTEMPTED');assert.equal(button.clicks,1);});
 test('stock unavailable stops without click',()=>{const button=product({stock:'Currently unavailable.'});assert.equal(amazonPage('prepare',selected).status,'OUT_OF_STOCK');assert.equal(button.clicks,undefined);});
-test('variant mismatch rejected',()=>{const button=product({variant:'B000000002'});assert.equal(amazonPage('prepare',selected).status,'NEEDS_REVIEW');assert.equal(button.clicks,undefined);});
+test('variant mismatch rejected',()=>{const button=product({variant:'B000000002'});assert.equal(amazonPage('prepare',selected).status,'UNRECOGNIZED');assert.equal(button.clicks,undefined);});
 test('visible native quantity selector sets offered quantity, then validates again',()=>{const control=el({}, {tagName:'SELECT',value:'1',options:[{value:'1'},{value:'2'}]});const button=product({control});assert.equal(amazonPage('prepare',selected).attempted_quantity,2);assert.equal(control.value,'2');assert.equal(amazonPage('click',selected,2).status,'ATTEMPTED');assert.equal(button.clicks,1);});
 test('hidden quantity control is not changed',()=>{const control=el({}, {tagName:'SELECT',visible:false,value:'1',options:[{value:'1'},{value:'2'}]});const button=product({control});assert.equal(amazonPage('prepare',selected).status,'NEEDS_REVIEW');assert.equal(control.value,'1');assert.equal(button.clicks,undefined);});
 test('overlaid Add to Cart button is not clicked',()=>{const button=product({stock:'Only 1 left in stock',top:el()});assert.equal(amazonPage('click',selected,1).status,'NEEDS_REVIEW');assert.equal(button.clicks,undefined);});
@@ -43,4 +43,17 @@ test('cart with Amazon navigation ref still verifies the active cart',()=>{
 test('checkout guard takes priority over an add confirmation marker',()=>{
   setup({path:'/checkout/pipeline',entries:{'#attachDisplayAddBaseAlert, #sw-atc-details-single-container, #NATC_SMART_WAGON_CONF_MSG_SUCCESS, #huc-v2-order-row-confirm-text, #add-to-cart-confirmation':[el()]}});
   assert.equal(amazonPage('after').status,'BLOCKED');
+});
+
+test('actual content document accepts same ASIN in a mobile or localized product route',()=>{
+  for(const path of ['/gp/aw/d/b000000001','/-/en/Kettle/dp/b000000001','/Kettle/dp/B000000001/ref=abc']){
+    setup({path});
+    assert.deepEqual(amazonPage('identity',selected),{status:'PRODUCT_READY',observed_asin:selected.asin});
+  }
+});
+test('actual content document reports expected and observed ASIN and refuses a mismatch',()=>{
+  setup({path:'/dp/B000000002'});
+  const result=amazonPage('click',selected,2);
+  assert.equal(result.status,'UNRECOGNIZED');
+  assert.match(result.message,/B000000001.*B000000002/);
 });

@@ -124,16 +124,24 @@ def _strict_cart_selection(pr: PurchaseRequest, items: list[dict], *, require_ap
         product_asin, canonical_url = _amazon_url(str(item["product_url"]))
         if product_asin != asin or not canonical_url:
             raise HTTPException(422, "Only matching Amazon.in product URLs are allowed.")
+        navigation_url = canonical_url
         if require_approved_listing:
             if getattr(matching[0], "available", None) is False:
                 raise HTTPException(422, f"{matching[0].name}: this item is unavailable. Choose another marketplace.")
-            approved_asin, _ = _amazon_url(str(matching[0].buy_url or ""))
+            approved_url = str(matching[0].buy_url or "")
+            approved_asin, approved_canonical = _amazon_url(approved_url)
             if approved_asin != asin:
                 raise HTTPException(422, f"{matching[0].name}: the selected listing does not match the approved Amazon.in price-comparison URL. Review the buying plan.")
+            # Legacy clients may identify the same product by its canonical link.
+            # Always navigate the saved comparison link, never client-supplied
+            # alternative seller/variant parameters or a newly searched product.
+            if str(item["product_url"]) not in (approved_url, approved_canonical):
+                raise HTTPException(422, f"{matching[0].name}: the URL differs from the approved marketplace listing. Refresh the buying plan.")
+            navigation_url = approved_url
         seen_names.add(key)
         seen_asins.add(asin)
         selected.append({"item_name": matching[0].name, "asin": asin,
-                         "product_url": f"https://www.amazon.in/dp/{asin}", "quantity": int(approved_qty)})
+                         "product_url": navigation_url, "quantity": int(approved_qty)})
     return selected
 
 

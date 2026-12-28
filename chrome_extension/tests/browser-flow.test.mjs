@@ -16,7 +16,7 @@ function fixture({initial=complete('about:blank'), navigation, execute}={}) {
     updateTab:async url=>{requested.push(url);tabs=navigation?.(url,current)||[complete(url)];},
     execute:async(mode,item,expected)=>{calls.push({mode,item,expected,url:current.url});
       return execute?.(mode,item,expected,{current,set:next=>{current=next},queue:next=>{tabs=next}}) ??
-        (mode==='after'?pending:mode==='cart'?cart():mode==='prepare'?{status:'PREPARED',attempted_quantity:item.quantity}:{status:'ATTEMPTED',attempted_quantity:expected});},
+        (mode==='after'?pending:mode==='cart'?cart():mode==='identity'?{status:'PRODUCT_READY',observed_asin:item.asin}:mode==='prepare'?{status:'PREPARED',attempted_quantity:item.quantity}:{status:'ATTEMPTED',attempted_quantity:expected});},
     sleep:async()=>{},navigationPolls:8,guardPolls:8,acknowledgementPolls:8,cartPolls:8,expectedCartPolls:8,
   });
   return {flow,requested,calls};
@@ -99,4 +99,41 @@ test('review account option is prechecked while a deliberate Prepare cart click 
   assert.match(html,/<button id="start" disabled>Prepare cart<\/button>/);
   assert.match(js,/\$\('start'\)\.disabled=!\$\('confirmed'\)\.checked/);
   assert.match(js,/\$\('start'\)\.addEventListener\('click'/);
+});
+
+test('exact compared URL is used for navigation, then same ASIN can redirect to the mobile path',async()=>{
+  const approved={...kettle,product_url:'https://www.amazon.in/Kettle/dp/B0HL9HRNDM/ref=abc?th=1&psc=1'};
+  const f=fixture({
+    navigation:url=>[complete(url===approved.product_url?'https://www.amazon.in/gp/aw/d/b0hl9hrndm':url)],
+    execute:(mode,item,expected,ctx)=>{
+      if(mode==='click'){
+        ctx.queue([complete(CART_URL)]);
+        return {status:'ATTEMPTED',attempted_quantity:expected};
+      }
+      if(mode==='after' && isCartUrl(ctx.current.url))return {status:'ACKNOWLEDGED'};
+    }
+  });
+  const result=await f.flow.add(approved);
+  assert.equal(result.status,'ATTEMPTED');
+  assert.deepEqual(f.requested,[approved.product_url]);
+  assert.equal(f.calls.filter(x=>x.mode==='click').length,1);
+});
+test('tab URL may be correct before the main frame is replaced; retry identity only before preparing',async()=>{
+  let reads=0;
+  const f=fixture({execute:(mode,item,expected,ctx)=>{
+    if(mode==='identity' && ++reads<=2)return {status:'UNRECOGNIZED',message:'Still reading previous document.'};
+    if(mode==='click'){ctx.queue([complete(CART_URL)]);return {status:'ATTEMPTED',attempted_quantity:expected};}
+    if(mode==='after' && isCartUrl(ctx.current.url))return {status:'ACKNOWLEDGED'};
+  }});
+  assert.equal((await f.flow.add(kettle)).status,'ATTEMPTED');
+  assert.equal(reads,3);
+  assert.equal(f.calls.filter(x=>x.mode==='prepare').length,1);
+  assert.equal(f.calls.filter(x=>x.mode==='click').length,1);
+});
+test('different ASIN redirect is reported and left visible instead of returning to empty cart',async()=>{
+  const f=fixture({navigation:url=>[complete(url===kettle.product_url?mat.product_url:url)]});
+  const result=await processBatch([kettle],f.flow);
+  assert.match(result.rows[0].message,/B0HL9HRNDM.*B091L18YKB/);
+  assert.equal(result.safeToOpenCart,false);
+  assert.equal(f.requested.at(-1),kettle.product_url);
 });

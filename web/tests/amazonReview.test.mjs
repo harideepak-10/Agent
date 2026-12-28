@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cartSelection, isAmazonStore, rankAmazonProducts, searchAmazonRows, topAmazonMatches } from '../src/amazonReview.js';
+import { cartSelection, isAmazonStore, amazonProductAsin, rankAmazonProducts, searchAmazonRows, topAmazonMatches } from '../src/amazonReview.js';
 const row=(name,qty=2)=>({name,qty});
 const product=(i,confidence=.95)=>({asin:'B'+String(i).padStart(9,'0'),url:'https://www.amazon.in/dp/B'+String(i).padStart(9,'0'),confidence});
 test('Amazon button appears only for selected Amazon marketplace',()=>{
@@ -52,7 +52,7 @@ test('the approved comparison URL, title, price and quantity survive confirmatio
   assert.equal(review.results.Kettle[0].original_url,url);
   assert.equal(review.results.Kettle[0].title,'Original kettle 1.7L');
   assert.equal(review.results.Kettle[0].price,1299);
-  assert.deepEqual(review.selected.Kettle,{item_name:'Kettle',asin:'B000000015',product_url:'https://www.amazon.in/dp/B000000015',quantity:2});
+  assert.deepEqual(review.selected.Kettle,{item_name:'Kettle',asin:'B000000015',product_url:url,quantity:2});
 });
 test('unavailable, missing, wrong-country, and deceptive listings are not auto-selected',()=>{
   const good={qty:2,buy_url:'https://www.amazon.in/dp/B000000001'};
@@ -71,4 +71,13 @@ test('missing marketplaces are distinguished from explicit out-of-stock results'
     {store:'Amazon',outOfStock:true},{store:'IKEA',outOfStock:false},
   ]);
   assert.deepEqual(missingMarketplaces([{store:'amazon'}],['Amazon'],['Amazon']),[]);
+});
+
+test('front end accepts exact localized/mobile listing links but not unrelated paths',()=>{
+  for (const path of ['/Kettle/dp/b0abc12345','/gp/product/B0ABC12345','/gp/aw/d/b0abc12345','/-/en/Kettle/dp/B0ABC12345']) {
+    const url='https://www.amazon.in'+path+'?th=1';
+    assert.equal(amazonProductAsin(url),'B0ABC12345');
+    assert.equal(approvedAmazonProduct({buy_url:url}).url,url);
+  }
+  for (const path of ['/s?k=/dp/B0ABC12345','/gp/cart/view.html/dp/B0ABC12345','/dp/B0ABC12345X']) assert.equal(amazonProductAsin('https://www.amazon.in'+path),null);
 });

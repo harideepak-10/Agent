@@ -235,7 +235,7 @@ def _validated_online_items(
             continue
         name = names.get(str(candidate.get("name", "")).strip().casefold())
         product_url = _allowed_shop_url(candidate.get("url"), sites)
-        if not name or not product_url:
+        if not name or not product_url or len(product_url) > 1000:
             continue
 
         shop = _store_name(str(candidate.get("store") or ""), product_url)
@@ -267,7 +267,7 @@ def _validated_online_items(
             "store": shop,
             "title": str(candidate.get("title") or "")[:400] or None,
             "price": price,
-            "url": product_url[:1000],
+            "url": product_url,
         })
 
     if raw_items and not accepted and not out_of_stock:

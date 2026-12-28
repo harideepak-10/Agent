@@ -49,9 +49,15 @@ export function amazonPage(mode, item = null, expected = null) {
     }
     return {status:'READY',quantities};
   }
-  if (!item || !/^[A-Z0-9]{10}$/.test(item.asin) || !new RegExp(`/(?:dp|gp/product)/${item.asin}(?:/|$)`).test(path)) {
-    return {status:'NEEDS_REVIEW',message:'The displayed product URL does not match the selected ASIN.'};
+  const actualAsin = path.match(/^\/(?:-\/[a-z-]+\/)?(?:(?:[^/]+\/)?dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})(?:\/|$)/i)?.[1]?.toUpperCase() || null;
+  if (!item || !/^[A-Z0-9]{10}$/.test(item.asin)) {
+    return {status:'UNRECOGNIZED',message:'Invalid approved product identity. No product was added.'};
   }
+  if (actualAsin !== item.asin) {
+    return {status:'UNRECOGNIZED',observed_asin:actualAsin,
+      message:`Expected ASIN ${item.asin}; Amazon opened ${actualAsin || 'a page without a recognized product ASIN'}. No add was sent.`};
+  }
+  if (mode === 'identity') return {status:'PRODUCT_READY',observed_asin:actualAsin};
   const availability = all('#availability, #availabilityInsideBuyBox_feature_div').filter(visible).map(x=>x.innerText).join(' ');
   const stockMatch = availability.match(/(?:only\s+)?(\d+)\s+(?:units?\s+)?(?:left|available)\s+in\s+stock/i);
   const stock = /currently unavailable|out of stock/i.test(availability) ? 0 : stockMatch ? Number(stockMatch[1]) : undefined;
@@ -64,7 +70,7 @@ export function amazonPage(mode, item = null, expected = null) {
   const variantControls = all('input#ASIN, #addToCart input[name="ASIN"]');
   if (button.form) variantControls.push(...all('input[name="ASIN"]',button.form));
   const variants = new Set(variantControls.map(el=>String(el.value || '').toUpperCase()).filter(x=>/^[A-Z0-9]{10}$/.test(x)));
-  if (variants.size!==1 || !variants.has(item.asin)) return {status:'NEEDS_REVIEW',message:'The buy box variant could not be verified. No item was added.'};
+  if (variants.size!==1 || !variants.has(item.asin)) return {status:'UNRECOGNIZED',message:`Expected ASIN ${item.asin}; the Amazon buy box ${variants.size===1 ? 'shows '+[...variants][0] : 'does not identify a unique selected variant'}. No item was added.`};
   const controls = all('#quantity');
   if (controls.length > 1) return {status:'NEEDS_REVIEW',message:'Multiple quantity selectors found. No item was added.'};
   const control = controls[0];

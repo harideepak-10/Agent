@@ -11,7 +11,7 @@ function adapter(initial={},responses={}){
 }
 test('plan accepts canonical list and discards extraneous properties',()=>{const p=validatePlan({...plan(),secret:'not carried'});assert.deepEqual(p.items,[a,b]);assert.equal(p.secret,undefined);});
 test('expired or malformed plans are rejected',()=>{assert.throws(()=>validatePlan({...plan(),expires_at:1}));assert.throws(()=>validatePlan({...plan(),expires_at:Date.now()/1000+900}));assert.throws(()=>validatePlan(plan([])));});
-test('only canonical Amazon URLs and approved bounded integer quantities accepted',()=>{for(const x of [{...a,product_url:'https://amazon.in.evil.test/dp/'+a.asin},{...a,quantity:0},{...a,quantity:51},{...a,quantity:1.5},{...a,product_url:a.product_url+'?x=1'}])assert.throws(()=>validatePlan(plan([x])));assert.equal(isAmazon('https://amazon.in.evil.test/'),false);assert.equal(isAmazon('https://www.amazon.in/'),true);});
+test('only matching Amazon product URLs and approved bounded integer quantities accepted',()=>{for(const x of [{...a,product_url:'https://amazon.in.evil.test/dp/'+a.asin},{...a,quantity:0},{...a,quantity:51},{...a,quantity:1.5},{...a,product_url:'https://www.amazon.in/s?k=/dp/'+a.asin},{...a,product_url:'https://www.amazon.in/dp/'+b.asin}])assert.throws(()=>validatePlan(plan([x])));assert.equal(isAmazon('https://amazon.in.evil.test/'),false);assert.equal(isAmazon('https://www.amazon.in/'),true);});
 test('duplicate ASINs and item names rejected',()=>{assert.throws(()=>validatePlan(plan([a,a])));assert.throws(()=>validatePlan(plan([a,{...b,item_name:a.item_name}])));});
 test('12 selected products processed with exactly one add each',async()=>{const items=Array.from({length:12},(_,i)=>item('B'+String(i+1).padStart(9,'0'),2));const ad=adapter();const r=await processBatch(items,ad);assert.equal(ad.clicks.length,12);assert.equal(r.verifiedUnits,24);assert.ok(r.rows.every(x=>x.status==='VERIFIED'));});
 test('stock shortfall verifies one of two requested, continues other products',async()=>{const ad=adapter({}, {[a.asin]:{status:'ATTEMPTED',attempted_quantity:1,available_stock:1,actual:1}});const r=await processBatch([a,b],ad);assert.equal(r.rows[0].status,'PARTIAL');assert.equal(r.rows[0].available_stock,1);assert.equal(r.rows[0].remaining_quantity,1);assert.equal(r.verifiedUnits,2);});
@@ -38,4 +38,9 @@ test('blocked product leaves verification page intact, without navigating back t
   let checks=0;const inspect=ad.inspectCart.bind(ad);ad.inspectCart=async()=>{checks++;return inspect();};
   const r=await processBatch([a,b],ad);
   assert.equal(checks,1);assert.equal(r.safeToOpenCart,false);assert.deepEqual(ad.clicks,[a.asin]);
+});
+
+test('the extension keeps the exact confirmed listing URL with variation parameters',()=>{
+  const original={...a,product_url:'https://www.amazon.in/Kettle/dp/b000000001/ref=abc?th=1&psc=1'};
+  assert.deepEqual(validatePlan(plan([original])).items,[original]);
 });

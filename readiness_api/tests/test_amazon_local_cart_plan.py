@@ -18,18 +18,21 @@ def body(quantity=2, url="https://www.amazon.in/dp/B000000001"):
     return CartIn(items=[dict(item_name="Bath towel", asin="B000000001", quantity=quantity, product_url=url)])
 
 
-def test_local_cart_plan_is_approved_canonical_short_lived_and_read_only(monkeypatch):
+def test_local_cart_plan_preserves_approved_listing_short_lived_and_read_only(monkeypatch):
     from app.routers import amazon
     def forbidden(*args, **kwargs):
         raise AssertionError("Local plan must never start remote shopping")
     monkeypatch.setattr(amazon, "add_approved_items_to_cart", forbidden)
     monkeypatch.setattr(amazon.amazon_cart_jobs, "start", forbidden)
     response = Response()
-    plan = local_amazon_cart_plan(body(url="https://amazon.in/dp/B000000001?ref=foo"), response, make_request())
+    request = make_request()
+    approved_url = "https://www.amazon.in/Bath-Towel/dp/B000000001/ref=abc?th=1&psc=1"
+    request.lines[0].buy_url = approved_url
+    plan = local_amazon_cart_plan(body(url=approved_url), response, request)
     assert plan["version"] == 1 and plan["request_id"] == 17
     assert time.time() < plan["expires_at"] <= time.time() + 600
     assert plan["items"] == [{"item_name":"Bath towel", "asin":"B000000001", "quantity":2,
-                              "product_url":"https://www.amazon.in/dp/B000000001"}]
+                              "product_url":approved_url}]
     assert response.headers["Cache-Control"] == "no-store"
 
 
@@ -70,3 +73,17 @@ def test_local_cart_plan_rejects_approved_line_marked_unavailable():
     request.lines[0].available = False
     with pytest.raises(HTTPException, match="unavailable"):
         local_amazon_cart_plan(body(), Response(), request)
+
+
+def test_legacy_canonical_selection_still_returns_exact_saved_url():
+    request = make_request()
+    request.lines[0].buy_url = "https://www.amazon.in/Bath-Towel/dp/B000000001?th=1&psc=1"
+    plan = local_amazon_cart_plan(body(), Response(), request)
+    assert plan["items"][0]["product_url"] == request.lines[0].buy_url
+
+
+def test_same_asin_but_different_listing_parameters_rejected():
+    request = make_request()
+    request.lines[0].buy_url = "https://www.amazon.in/Bath-Towel/dp/B000000001?th=1&psc=1"
+    with pytest.raises(HTTPException, match="differs from the approved marketplace listing"):
+        local_amazon_cart_plan(body(url="https://www.amazon.in/Bath-Towel/dp/B000000001?th=0&psc=1"), Response(), request)

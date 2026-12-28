@@ -180,3 +180,10 @@ def test_selected_cart_route_uses_browserless_and_returns_verification(monkeypat
     result = asyncio.run(amazon_router.amazon_cart_link(body, pr, None))
     assert result["status"] == "CART_VERIFIED"
     assert result["verified_count"] == 1
+
+
+def test_product_url_parser_accepts_known_redirect_routes_and_case():
+    for path in ("/Kettle/dp/b0abc12345", "/gp/product/B0ABC12345", "/gp/aw/d/b0abc12345", "/-/en/Kettle/dp/B0ABC12345"):
+        assert _amazon_url("https://www.amazon.in"+path+"?th=1")[0] == "B0ABC12345"
+    for path in ("/s?k=/dp/B0ABC12345", "/gp/cart/view.html/dp/B0ABC12345", "/dp/B0ABC12345X"):
+        assert _amazon_url("https://www.amazon.in"+path) == (None, None)
