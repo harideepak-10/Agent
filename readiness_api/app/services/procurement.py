@@ -23,6 +23,7 @@ Reject: before approval.
 from __future__ import annotations
 
 import logging
+import math
 import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -48,6 +49,7 @@ from ..models import (
 )
 from ..stores import STATUS_MAP, StoreError, get_store
 from . import notify
+from .online_purchase import allocate_quantities, split_finding_status
 
 log = logging.getLogger(__name__)
 
@@ -1780,6 +1782,47 @@ def dispatch_request(pr: PurchaseRequest) -> None:
         send_to_vendor(pr)
 
 
+def _split_online_remainder(pr: PurchaseRequest, allocations, by: str) -> PurchaseRequest:
+    """Keep the original request/line IDs for the actual order, clone only unbought units."""
+    from sqlalchemy.orm import object_session
+
+    db = object_session(pr)
+    if db is None:
+        raise ProcurementError("Cannot record a partial order without a database session.")
+    if pr.shipments:
+        raise ProcurementError("This request already has shipment records; review it before splitting.")
+    pr.group_id = pr.group_id or f"pr-{pr.id}"
+    remainder = PurchaseRequest(
+        number=_next_number(db), property=pr.property, vendor=pr.vendor,
+        channel=pr.channel, status=PRStatus.approved, currency=pr.currency,
+        requested_by=pr.requested_by, approved_by=pr.approved_by,
+        approved_at=pr.approved_at, needed_by=pr.needed_by, group_id=pr.group_id,
+        buy_online=True, pricing=pr.pricing, requires_admin=pr.requires_admin,
+        gap_report=pr.gap_report, notes=pr.notes,
+    )
+    for line, bought, pending in allocations:
+        if pending > 0:
+            remainder.lines.append(PurchaseLine(
+                finding_id=line.finding_id, name=line.name, qty=pending, unit=line.unit,
+                store_sku=line.store_sku, unit_price_estimate=line.unit_price_estimate,
+                unit_price_quoted=line.unit_price_quoted, available=line.available,
+                note=line.note, buy_url=line.buy_url, buy_store=line.buy_store, flags=line.flags,
+            ))
+        if bought > 0:
+            line.qty = bought
+        else:
+            pr.lines.remove(line)
+    for member in (pr, remainder):
+        member.estimate_total = round(sum(line.qty * line.unit_price_estimate for line in member.lines), 2)
+        member.quoted_total = round(sum(line.qty * (line.unit_price_quoted if line.unit_price_quoted is not None
+                                                    else line.unit_price_estimate) for line in member.lines), 2)
+    db.add(remainder)
+    db.flush()
+    event(remainder, "buy_online", f"team:{by}",
+          f"Remaining approved quantities from {pr.number}; still to be purchased.")
+    return remainder
+
+
 def mark_bought(
     pr: PurchaseRequest,
     by: str,
@@ -1787,42 +1830,54 @@ def mark_bought(
     total: Optional[float],
     note: Optional[str],
     tracking_number: Optional[str] = None,
+    line_quantities: Optional[dict[int, float]] = None,
 ) -> PurchaseRequest:
-    """Mark the online items as bought."""
+    """Record a real online order; leave unpurchased approved quantities pending."""
+    from sqlalchemy.orm import object_session
+
     if not pr.buy_online or pr.status != PRStatus.approved:
-        raise ProcurementError(
-            f"{pr.number} isn't waiting to be bought online"
-        )
-
+        raise ProcurementError(f"{pr.number} isn't waiting to be bought online")
+    if total is not None and (not math.isfinite(total) or total <= 0):
+        raise ProcurementError("Amount paid must be above 0")
+    order_id = (order_id or "").strip() or None
+    if order_id and len(order_id) > 100:
+        raise ProcurementError("Order number is too long.")
+    remainder = None
+    if line_quantities is not None:
+        if not order_id:
+            raise ProcurementError("Enter the order number from the completed marketplace checkout.")
+        try:
+            allocations = allocate_quantities(pr.lines, line_quantities)
+        except ValueError as exc:
+            raise ProcurementError(str(exc)) from exc
+        db = object_session(pr)
+        if db is not None and any(
+            member.buy_online and member.id != pr.id and member.status not in CLOSED
+            and member.external_order_id == order_id
+            for member in group_members(db, pr)
+        ):
+            raise ProcurementError("This order number is already recorded in this buying plan.")
+        if any(pending > 1e-9 for _, _, pending in allocations):
+            remainder = _split_online_remainder(pr, allocations, by)
     if total is not None:
-        if total <= 0:
-            raise ProcurementError(
-                "Amount paid must be above 0"
-            )
-
         pr.quoted_total = round(total, 2)
-
+    elif pr.quoted_total is None:
+        pr.quoted_total = round(sum(line.qty * (line.unit_price_quoted if line.unit_price_quoted is not None
+                                                else line.unit_price_estimate) for line in pr.lines), 2)
     pr.external_order_id = order_id or pr.external_order_id
-
     if tracking_number:
         pr.tracking_number = tracking_number.strip()
         pr.tracking_id = None
-
     pr.status = PRStatus.confirmed
     pr.sent_at = _now()
-
     _mark_findings(pr, FindingStatus.ordered)
-
     event(
-        pr,
-        PRStatus.confirmed.value,
-        f"team:{by}",
-        "Bought online"
-        + (f", order {order_id}" if order_id else "")
+        pr, PRStatus.confirmed.value, f"team:{by}",
+        "Bought online" + (f", order {order_id}" if order_id else "")
         + f", {pr.quoted_total:g} {pr.currency}"
+        + (f". Remaining approved items: {remainder.number}" if remainder else "")
         + (f". {note}" if note else ""),
     )
-
     return pr
 
 
@@ -2591,4 +2646,19 @@ def _mark_findings(
         if only_available and line.available is False:
             continue
 
+        # A partial online order shares a finding with its remaining approved
+        # request. Never mark the entire item delivered/installed prematurely.
+        if pr.buy_online and pr.group_id and line.finding_id:
+            from sqlalchemy.orm import object_session
+            db = object_session(pr)
+            if db is not None:
+                parts = [
+                    (member.status.value, other.qty)
+                    for member in group_members(db, pr) if member.buy_online
+                    for other in member.lines
+                    if other.finding_id == line.finding_id and other.available is not False
+                ]
+                if len(parts) > 1:
+                    line.finding.status = FindingStatus(split_finding_status(parts))
+                    continue
         line.finding.status = status

@@ -95,6 +95,7 @@ def _ordered_quantities_by_type(db: Session, prop: Property) -> dict[str, float]
     # Sum duplicate-type lines within each request, then take the largest
     # request total within a group. Vendor alternatives share the same group.
     request_totals: dict[tuple[str, int, str], float] = {}
+    online_ids = {pr.id for pr in requests if pr.buy_online}
     for pr in requests:
         group_key = pr.group_id or f"pr-{pr.id}"
         for line in pr.lines:
@@ -111,8 +112,15 @@ def _ordered_quantities_by_type(db: Session, prop: Property) -> dict[str, float]
 
     # (purchase group, item type) -> quantity covered by that group.
     group_totals: dict[tuple[str, str], float] = {}
-    for (group_key, _request_id, type_key), qty in request_totals.items():
+    online_totals: dict[tuple[str, str], float] = {}
+    for (group_key, request_id, type_key), qty in request_totals.items():
         key = (group_key, type_key)
+        if request_id in online_ids:
+            # Split online requests contain disjoint purchased/pending units.
+            online_totals[key] = online_totals.get(key, 0.0) + qty
+        else:
+            group_totals[key] = max(group_totals.get(key, 0.0), qty)
+    for key, qty in online_totals.items():
         group_totals[key] = max(group_totals.get(key, 0.0), qty)
 
     totals: dict[str, float] = {}
@@ -374,14 +382,21 @@ def check_plan(db: Session, pr: PurchaseRequest, save: bool = True) -> dict:
 
     # each distinct item once (every vendor in a group is asked for the same items)
     items: dict[str, dict] = {}
+    online_quantities: dict[str, float] = {}
     for m in members:
         for l in m.lines:
             if l.available is False:
                 continue
             cat = l.finding.catalog_item if l.finding else None
             it = items.setdefault(l.name.lower(), {"name": l.name, "qty": 0.0, "cat": cat, "lines": []})
-            it["qty"] = max(it["qty"], l.qty)
+            if m.buy_online:
+                name_key = l.name.lower()
+                online_quantities[name_key] = online_quantities.get(name_key, 0.0) + l.qty
+            else:
+                it["qty"] = max(it["qty"], l.qty)
             it["lines"].append(l)
+    for name_key, online_qty in online_quantities.items():
+        items[name_key]["qty"] = max(items[name_key]["qty"], online_qty)
 
     duplicates: list[dict] = []
     flagged: set[str] = set()
@@ -399,6 +414,7 @@ def check_plan(db: Session, pr: PurchaseRequest, save: bool = True) -> dict:
     # 2. more ordered than the checklist needs, counting the property's other live orders from the last N days
     cutoff = datetime.now(timezone.utc) - timedelta(days=settings.duplicate_window_days)
     per_group: dict[tuple[str, str], float] = {}
+    online_per_group: dict[tuple[str, str], float] = {}
     who: dict[str, str] = {}
     others = db.scalars(select(PurchaseRequest).where(PurchaseRequest.property_id == prop.id,
                                                       PurchaseRequest.status.in_(LIVE),
@@ -413,8 +429,13 @@ def check_plan(db: Session, pr: PurchaseRequest, save: bool = True) -> dict:
                 continue
             cat = l.finding.catalog_item if l.finding else None
             k = (og, _type_key(l, cat))
-            per_group[k] = max(per_group.get(k, 0.0), l.qty)       # a group's vendors all hold the same items
+            if o.buy_online:
+                online_per_group[k] = online_per_group.get(k, 0.0) + l.qty
+            else:
+                per_group[k] = max(per_group.get(k, 0.0), l.qty)  # vendor alternatives
             who[k[1]] = o.number
+    for key, online_qty in online_per_group.items():
+        per_group[key] = max(per_group.get(key, 0.0), online_qty)
     for it in items.values():
         tkey = _type_key(it["lines"][0], it["cat"])
         prior = sum(q for (g, k), q in per_group.items() if k == tkey)

@@ -44,16 +44,8 @@ export default function Comparison({ prs, onChange }) {
   const vendorPrs = members.filter(
     (p) => !p.buy_online && p.channel !== "online_store"
   );
-  const onlinePr = members.find((p) => p.buy_online && !CLOSED.includes(p.status));
-  const amazonRows = (onlinePr?.lines || [])
-    .filter((line) =>
-      String(line.buy_store || "").toLowerCase().includes("amazon") ||
-      (() => {
-        try { return new URL(line.buy_url).hostname.toLowerCase().includes("amazon."); }
-        catch { return false; }
-      })()
-    )
-    .map((line) => ({ name: line.name, qty: line.qty }));
+  const onlinePrs = members.filter((p) => p.buy_online && !CLOSED.includes(p.status));
+  const onlinePr = onlinePrs.find((p) => p.status === "approved") || onlinePrs[0];
   const vendorNames = vendorPrs.map((p) => p.vendor_name);
   // A no-local-vendor plan uses a hidden online-store placeholder to retain
   // the approval and comparison lifecycle, not as a real vendor option.
@@ -133,6 +125,9 @@ export default function Comparison({ prs, onChange }) {
         : <span className="muted">{vendorNames.length ? "Vendors" : "No vendor"}</span>;
     }
     if (r.state === "to_buy") return <span className="chip bad">Buy online</span>;
+    if (r.state === "partially_bought") {
+      return <span className="chip wait">{qty(r.bought_qty)} bought · {qty(r.pending_qty)} pending</span>;
+    }
     if (r.state === "bought") {
       return <span className="chip move">{r.source.replace(" (online)", "")} · bought</span>;
     }
@@ -260,22 +255,37 @@ export default function Comparison({ prs, onChange }) {
         </div>
       )}
 
-      {onlinePr && onlinePr.status !== "pending_approval" && (
-        <div style={{ marginTop: 14 }}>
-          <h3 style={{ marginBottom: 8 }}>Buy online</h3>
-          <PrCard pr={onlinePr} onChange={refresh} inGroup />
-        </div>
-      )}
-
-      {staff && !pending.length && onlinePr?.status === "approved" && amazonRows.length > 0 && (
-        <AmazonShopping
-          key={`${onlinePr.id}:${JSON.stringify(amazonRows)}`}
-          requestId={onlinePr.id}
-          rows={amazonRows}
-          autoSearch={searchAfterConfirm}
-          onSearchStarted={() => setSearchAfterConfirm(false)}
-        />
-      )}
+      {onlinePrs
+        .filter((p) => p.status !== "pending_approval")
+        .map((p) => {
+          const amazonLines = p.lines.filter(isAmazonLine);
+          const otherLines = p.lines.filter((line) => !isAmazonLine(line));
+          const shopping = staff && !pending.length && p.status === "approved" && amazonLines.length > 0;
+          return (
+            <section key={p.id} style={{ marginTop: 14 }}>
+              <h3 style={{ marginBottom: 8 }}>{p.status === "approved" ? "Buy online" : "Purchased online"}</h3>
+              <PrCard pr={p} onChange={refresh} inGroup hideMarkBought={p.status === "approved"} />
+              {shopping && <AmazonShopping
+                key={`${p.id}:${JSON.stringify(amazonLines.map(line => [line.id, line.qty]))}`}
+                requestId={p.id}
+                rows={amazonLines}
+                pr={p}
+                onRecorded={refresh}
+                autoSearch={searchAfterConfirm && p.id === onlinePr?.id}
+                onSearchStarted={() => setSearchAfterConfirm(false)}
+              />}
+              {staff && !pending.length && p.status === "approved" && otherLines.length > 0 && (
+                <div className="panel" style={{ marginTop: 12 }}>
+                  <h3>Record other online purchases</h3>
+                  <p className="muted">Buy these products from their selected stores. Record a separate completed order for each marketplace.</p>
+                  {Object.entries(groupByStore(otherLines)).map(([store, lines]) => (
+                    <RecordedPurchase key={store} pr={p} lines={lines} store={store} onRecorded={refresh} />
+                  ))}
+                </div>
+              )}
+            </section>
+          );
+        })}
 
       {vendorPrs
         .filter((p) =>
@@ -723,7 +733,83 @@ export function groupRequests(prs) {
 }
 
 
-function AmazonShopping({ requestId, rows, autoSearch = false, onSearchStarted }) {
+function isAmazonLine(line) {
+  if (String(line.buy_store || "").toLowerCase().includes("amazon")) return true;
+  try { return ["amazon.in", "www.amazon.in"].includes(new URL(line.buy_url).hostname.toLowerCase()); }
+  catch { return false; }
+}
+
+function groupByStore(lines) {
+  const groups = Object.create(null);
+  for (const line of lines) (groups[line.buy_store || "Online"] ||= []).push(line);
+  return groups;
+}
+
+/** Recording a receipt is independent of cart automation. Only quantities the
+ * admin confirms were actually purchased are sent to the API. */
+function RecordedPurchase({ pr, lines, store = "Amazon", onRecorded, manual = false }) {
+  const [modal, open] = useModal();
+  const toast = useToast();
+  const record = () => open((close) => (
+    <Modal title={`Record completed ${store} order`} ok="Mark bought" wide onClose={close}
+      text="Only enter quantities shown on your completed order. Leave missing or unavailable items at zero; they stay pending for later purchase."
+      onSubmit={async (fd) => {
+        if (!fd.has("checkout_complete")) throw new Error("Confirm that the marketplace order was actually placed.");
+        const orderId = String(fd.get("order_id") || "").trim();
+        if (!orderId) throw new Error("Enter the marketplace order number.");
+        const lineQuantities = {};
+        for (const line of lines) {
+          const purchased = Number(fd.get(`bought_${line.id}`) || 0);
+          if (!Number.isFinite(purchased) || purchased < 0 || purchased > line.qty ||
+              (isAmazonLine(line) && !Number.isInteger(purchased))) {
+            throw new Error(`${line.name}: enter a valid purchased quantity up to ${qty(line.qty)}.`);
+          }
+          if (purchased > 0) lineQuantities[line.id] = purchased;
+        }
+        if (!Object.keys(lineQuantities).length) throw new Error("Enter at least one purchased quantity.");
+        const amount = String(fd.get("amount_paid") || "").trim();
+        if (amount && (!Number.isFinite(Number(amount)) || Number(amount) <= 0)) throw new Error("Enter a positive amount paid.");
+        const remaining = pr.lines.some(line => (lineQuantities[line.id] || 0) < line.qty);
+        await post(`/purchase-requests/${pr.id}/bought`, {
+          order_id: orderId,
+          line_quantities: lineQuantities,
+          amount_paid: amount ? Number(amount) : null,
+          tracking_number: String(fd.get("tracking_number") || "").trim() || null,
+          note: String(fd.get("note") || "").trim() || null,
+        });
+        toast(remaining ? "Purchase recorded. Remaining quantities are still approved and pending." : "Purchase recorded. Delivery tracking is now available.");
+        onRecorded?.();
+      }}>
+      <div className="grid" style={{ marginBottom: 12 }}>
+        <Field name="order_id" label={`${store} order ID`} required />
+        <Field name="amount_paid" label={`Amount paid (${pr.currency}, optional)`} type="number" min={0.01} step="0.01"
+          hint="Use the request currency; convert if the marketplace uses a different currency." />
+      </div>
+      <div className="table-wrap"><table>
+        <thead><tr><th>Item</th><th className="num">Requested</th><th className="num">Actually purchased</th></tr></thead>
+        <tbody>{lines.map(line => (
+          <tr key={line.id}><td>{line.name}</td><td className="num">{qty(line.qty)}</td>
+            <td><input name={`bought_${line.id}`} type="number" min="0" max={line.qty}
+              step={isAmazonLine(line) ? "1" : "any"} defaultValue="0" required
+              aria-label={`Purchased quantity for ${line.name}`} /></td></tr>
+        ))}</tbody>
+      </table></div>
+      <div className="grid" style={{ marginTop: 12 }}>
+        <Field name="tracking_number" label="Courier tracking number (optional)" />
+        <Field name="note" label="Note (optional)" />
+      </div>
+      <label className="check" style={{ marginTop: 12 }}>
+        <input name="checkout_complete" type="checkbox" required />
+        I completed checkout and confirm these actual purchased quantities.
+      </label>
+    </Modal>
+  ));
+  return <><button className={`btn ${manual ? "ghost" : "primary"} sm`} onClick={record}>
+    {manual ? "Record an already completed order" : store === "Amazon" ? "Mark bought" : `Mark bought · ${store}`}
+  </button>{modal}</>;
+}
+
+function AmazonShopping({ requestId, rows, pr, onRecorded, autoSearch = false, onSearchStarted }) {
   const [results, setResults] = useState({});
   const [selected, setSelected] = useState({});
   const [busy, setBusy] = useState("");
@@ -952,6 +1038,22 @@ function AmazonShopping({ requestId, rows, autoSearch = false, onSearchStarted }
         {cartUrl && <p><a href={cartUrl} target="_blank" rel="noreferrer">Open Amazon cart to review</a></p>}
         <p className="muted">Use the same Amazon account as the saved Browserless profile. Review current prices, quantities and delivery details. This app does not place orders or process payments.</p>
       </div>}
+      {!busy && (searchedCount >= rows.length || localNotice || cartResult) ? (
+        <div style={{ borderTop: "1px solid var(--line, #ddd)", marginTop: 16, paddingTop: 12 }}>
+          <h3>Complete purchase</h3>
+          <p className="muted">Review your Amazon cart and place the order manually. After checkout, record the actual quantities and order ID to enable delivery tracking. Cart preparation itself does not mark anything bought.</p>
+          <div className="pr-actions">
+            <a className="btn ghost sm" href="https://www.amazon.in/gp/cart/view.html" target="_blank" rel="noreferrer">Open Amazon cart</a>
+            <RecordedPurchase pr={pr} lines={rows} onRecorded={onRecorded} />
+          </div>
+        </div>
+      ) : !busy && (
+        <details className="events" style={{ marginTop: 12 }}>
+          <summary>Already checked out on Amazon?</summary>
+          <p className="muted">Record a completed order without searching or adding the products again.</p>
+          <RecordedPurchase pr={pr} lines={rows} onRecorded={onRecorded} manual />
+        </details>
+      )}
     </section>
   );
 }

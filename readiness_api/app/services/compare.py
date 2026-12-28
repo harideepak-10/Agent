@@ -24,6 +24,7 @@ from ..llm import AnthropicClient, get_llm
 from ..marketplaces import STORE_LABELS, Country, country_code, profile, store_label
 from ..models import Channel, OnlinePrice, PRStatus, PurchaseRequest
 from .procurement import CLOSED, ProcurementError, group_members, line_key
+from .online_purchase import online_row_summary
 
 log = logging.getLogger(__name__)
 
@@ -547,6 +548,7 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
     country, sites = region(pr)
 
     rows: dict[str, dict] = {}
+    online_parts: dict[str, list[tuple[str, float]]] = {}
 
     for m in members:
         for line in m.lines:
@@ -569,6 +571,7 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
                 continue
 
             if m.buy_online:
+                online_parts.setdefault(line_key(line), []).append((m.status.value, line.qty))
                 row.update(
                     source=f"{line.buy_store or 'Online'} (online)",
                     price=line.unit_price_quoted,
@@ -603,6 +606,10 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
             ):
                 row["state"] = "waiting"
 
+    # A partially purchased item has separate confirmed and approved requests.
+    # Aggregate those quantities instead of allowing the last request to overwrite the row.
+    for key, parts in online_parts.items():
+        rows[key].update(online_row_summary(parts))
     out_rows = []
 
     for row in rows.values():

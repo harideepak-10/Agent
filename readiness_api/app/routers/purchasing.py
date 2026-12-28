@@ -159,7 +159,11 @@ def track(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db), 
              summary="Online items: you bought them from the links (order number and amount paid are optional)")
 def bought(body: BoughtIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
            user: User = Depends(staff)):
-    _guard(procurement.mark_bought, pr, user.name, body.order_id, body.amount_paid, body.note, body.tracking_number)
+    # Lock and reload the target request before recording an actual order.
+    # A repeated submission cannot confirm a request that has already been split.
+    db.refresh(pr, with_for_update=True)
+    _guard(procurement.mark_bought, pr, user.name, body.order_id, body.amount_paid, body.note, body.tracking_number,
+           line_quantities=body.line_quantities)
     return _done(db, pr)
 
 
