@@ -1,4 +1,5 @@
-import {isAmazon, processBatch} from './core.mjs';
+import {isAmazon, processBatch, APP_ORIGINS} from './core.mjs';
+import {openCartLedger, chromeCartStorage} from './cart-ledger.mjs';
 import {createBrowserFlow} from './browser-flow.mjs';
 import {amazonPage} from './amazon-page.mjs';
 const $=id=>document.getElementById(id), id=location.hash.slice(1);
@@ -19,7 +20,7 @@ function render(results=[]) {
     row.dataset.status=r?.status || 'PENDING';
     const label=document.createElement('strong'), detail=document.createElement('small');
     label.textContent=r? r.status.replaceAll('_',' ') : 'Pending';
-    detail.textContent=r?[r.available_stock!=null?`Stock: ${r.available_stock}`:'',r.cart_quantity!=null?`Cart: ${r.cart_quantity}`:'',r.message].filter(Boolean).join(' · '):'';
+    detail.textContent=r?[r.available_stock!=null?`Stock: ${r.available_stock}`:'',r.request_quantity!=null?`This request: ${r.request_quantity}/${item.quantity}`:'',r.added_quantity!=null?`Added now: ${r.added_quantity}`:'',r.cart_quantity!=null?`Cart total: ${r.cart_quantity}`:'',r.message].filter(Boolean).join(' · '):'';
     status.append(label,detail);row.append(info,qty,status);$('rows').append(row);
   }
 }
@@ -48,10 +49,12 @@ $('start').addEventListener('click',async()=>{
     const started=await send('START');
     if(!started?.ok)throw new Error(started?.message||'Could not start cart review.');
     plan=started.plan;
+    if(!APP_ORIGINS.has(started.sourceOrigin))throw new Error('Open a fresh cart review from the Property Readiness website.');
+    const ledger=await openCartLedger(chromeCartStorage(started.sourceOrigin));
     $('note').textContent='Checking your existing Amazon cart…';
     const tab=await chrome.tabs.create({url:'about:blank',active:true});tabId=tab.id;
     $('stop').hidden=false;$('openCart').hidden=false;
-    const result=await processBatch(plan.items,adapter,render,()=>cancelled);
+    const result=await processBatch(plan,adapter,ledger,render,()=>cancelled);
     $('note').textContent=`Verified ${result.verifiedUnits} of ${result.requestedUnits} requested units. ${result.verifiedUnits < result.requestedUnits || result.stopped ? 'Some items still need review. ' : ''}${result.safeToOpenCart ? 'The Amazon cart is open.' : 'Amazon needs manual review in the managed tab.'} No order or payment was made.`;
     // Review the same Amazon tab, including any visible challenge or error. Do not open checkout.
     await chrome.tabs.update(tabId,{active:true}).catch(()=>{});

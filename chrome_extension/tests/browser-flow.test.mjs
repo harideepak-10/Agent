@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createBrowserFlow,isCartUrl,isProductUrl} from '../browser-flow.mjs';
-import {CART_URL,processBatch} from '../core.mjs';
+import {CART_URL} from '../core.mjs';
+import {run} from './test-ledger-util.mjs';
 import {readFile} from 'node:fs/promises';
 
 const kettle={asin:'B0HL9HRNDM',item_name:'Electric kettle',quantity:1,product_url:'https://www.amazon.in/dp/B0HL9HRNDM'};
@@ -56,7 +57,7 @@ test('delayed cart verification tolerates detached frame and empty snapshots, co
       return cart(added);
     }
   }});
-  const result=await processBatch([kettle,mat],f.flow);
+  const result=await run([kettle,mat],f.flow);
   assert.equal(result.verifiedUnits,3);
   assert.equal(clicked,2);
   assert.equal(result.rows.every(row=>row.status==='VERIFIED'),true);
@@ -67,7 +68,7 @@ test('a verified empty cart after a click is reported clearly and no second prod
     if(mode==='click'){ clicked++;ctx.queue([complete(CART_URL)]);return {status:'ATTEMPTED',attempted_quantity:expected};}
     if(mode==='after' && isCartUrl(ctx.current.url))return {status:'ACKNOWLEDGED'};
   }});
-  const result=await processBatch([kettle,mat],f.flow);
+  const result=await run([kettle,mat],f.flow);
   assert.equal(result.verifiedUnits,0);
   assert.equal(clicked,1);
   assert.match(result.rows[0].message,/empty cart/);
@@ -80,7 +81,7 @@ test('sign-in redirect after click stops and preserves the challenge tab',async(
       return {status:'ATTEMPTED',attempted_quantity:expected};
     }
   }});
-  const result=await processBatch([kettle,mat],f.flow);
+  const result=await run([kettle,mat],f.flow);
   assert.equal(result.verifiedUnits,0);
   assert.equal(result.safeToOpenCart,false);
   assert.equal(f.calls.filter(x=>x.mode==='click').length,1);
@@ -88,7 +89,7 @@ test('sign-in redirect after click stops and preserves the challenge tab',async(
 });
 test('redirect to a different ASIN does not prepare or click the wrong item',async()=>{
   const f=fixture({navigation:url=>[complete(url===kettle.product_url?mat.product_url:url)]});
-  const result=await processBatch([kettle],f.flow);
+  const result=await run([kettle],f.flow);
   assert.equal(result.verifiedUnits,0);
   assert(!f.calls.some(x=>x.mode==='prepare'||x.mode==='click'));
 });
@@ -132,8 +133,25 @@ test('tab URL may be correct before the main frame is replaced; retry identity o
 });
 test('different ASIN redirect is reported and left visible instead of returning to empty cart',async()=>{
   const f=fixture({navigation:url=>[complete(url===kettle.product_url?mat.product_url:url)]});
-  const result=await processBatch([kettle],f.flow);
+  const result=await run([kettle],f.flow);
   assert.match(result.rows[0].message,/B0HL9HRNDM.*B091L18YKB/);
   assert.equal(result.safeToOpenCart,false);
   assert.equal(f.requested.at(-1),kettle.product_url);
+});
+
+
+test('post-add polling waits for the combined baseline plus the requested increment',async()=>{
+  let reads=0;
+  const f=fixture({initial:complete(CART_URL),execute:(mode)=>{
+    if(mode==='after')return {status:'ACKNOWLEDGED'};
+    if(mode==='cart')return cart({[kettle.asin]:++reads>=4?2:1});
+  }});
+  const result=await f.flow.inspectCart(kettle,{attempted_quantity:1},1);
+  assert.equal(result.quantities[kettle.asin],2);
+  assert.ok(reads>=4);
+});
+test('browser never clicks when durable attempt reservation fails',async()=>{
+  const f=fixture();
+  const r=await f.flow.add(kettle,async()=>{throw new Error('storage denied');});
+  assert.equal(r.status,'BLOCKED');assert(!f.calls.some(x=>x.mode==='click'));
 });

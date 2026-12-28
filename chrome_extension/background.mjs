@@ -20,7 +20,7 @@ async function handle(message, sender) {
     // Create blank first so the job is stored before review.html can request it.
     const review = await chrome.tabs.create({url:'about:blank', active:true});
     try {
-      await chrome.storage.session.set({[KEY]:{id, reviewTabId:review.id, plan, status:'PENDING'}});
+      await chrome.storage.session.set({[KEY]:{id, reviewTabId:review.id, plan, sourceOrigin:new URL(sender.url).origin, status:'PENDING'}});
       await chrome.tabs.update(review.id, {url:`${REVIEW}#${id}`});
     } catch {
       await chrome.storage.session.remove(KEY);
@@ -37,7 +37,7 @@ async function handle(message, sender) {
   if (message.type === 'START' && job.status === 'PENDING') {
     const plan = validatePlan(job.plan);
     await chrome.storage.session.set({[KEY]:{...job,status:'RUNNING'}});
-    return {ok:true,plan};
+    return {ok:true,plan,sourceOrigin:job.sourceOrigin};
   }
   if (message.type === 'FINISH' && ['RUNNING','PENDING'].includes(job.status)) {
     await chrome.storage.session.set({[KEY]:{...job,plan:null,status:'FINISHED'}});

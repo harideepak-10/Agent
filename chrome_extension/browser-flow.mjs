@@ -82,7 +82,7 @@ export function createBrowserFlow({getTab, updateTab, execute, sleep,
     return unreadable('Amazon was still navigating or did not return a readable page. Check the cart before retrying.');
   }
 
-  async function inspectCart(item=null, attempt=null) {
+  async function inspectCart(item=null, attempt=null, baseline=0) {
     const current=await tab();
     if(!current) return blocked('The managed Amazon tab was closed.');
     if(!initial || isAmazon(current.url||'')){
@@ -113,7 +113,7 @@ export function createBrowserFlow({getTab, updateTab, execute, sleep,
             // Do not accept an empty or partial snapshot as final immediately
             // after a click. Amazon may populate its cart asynchronously.
             const actual=item ? result.quantities[item.asin] : null;
-            if(stableCount>=2 && (!item || (Number.isInteger(actual) && actual >= (attempt?.attempted_quantity ?? item.quantity)))) return result;
+            if(stableCount>=2 && (!item || (Number.isInteger(actual) && actual >= baseline + (attempt?.attempted_quantity ?? item.quantity)))) return result;
           } else { previous=null; stableCount=0; lastReason=result?.message||''; }
         } catch {
           result=null; previous=null; stableCount=0;
@@ -146,7 +146,7 @@ export function createBrowserFlow({getTab, updateTab, execute, sleep,
     return last?.status==='UNRECOGNIZED' ? last : unreadable(`Could not confirm ASIN ${item.asin} in the displayed product document. No add was sent.`);
   }
 
-  async function add(item) {
+  async function add(item, beforeClick=async()=>{}) {
     if(cancelled()) return {status:'NEEDS_REVIEW',message:'Stopped before next add.'};
     onItem(item);
     const nav=await navigate(item.product_url,url=>isProductUrl(url,item.asin),item.asin);
@@ -164,6 +164,11 @@ export function createBrowserFlow({getTab, updateTab, execute, sleep,
     if(cancelled()) return {status:'NEEDS_REVIEW',message:'Stopped before the add click.'};
     const t=await tab();
     if(!t || !ready(t) || !isProductUrl(t.url,item.asin)) return unreadable(`Expected ASIN ${item.asin}; the product page changed to ${productAsin(t?.url) || 'a different page'} before the add. No click was sent.`);
+    // The request journal must durably reserve the exact proposed addition
+    // before the single click. If storage fails, stop without mutation.
+    try { await beforeClick(prepared); }
+    catch { return blocked('Could not save the cart attempt. No add was sent.'); }
+    if(cancelled())return {status:'NEEDS_REVIEW',message:'Stopped before the add click.',no_click:true};
     let attempt;
     try { attempt=await execute('click',item,prepared.attempted_quantity); }
     catch {
