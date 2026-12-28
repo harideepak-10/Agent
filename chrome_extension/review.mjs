@@ -101,7 +101,7 @@ $('start').addEventListener('click',async()=>{
     const tab=await chrome.tabs.create({url:'about:blank',active:false});tabId=tab.id;
     $('stop').hidden=false;$('openCart').hidden=false;
     const result=await processBatch(plan.items,adapter,render,()=>cancelled);
-    $('note').textContent=`Verified ${result.verifiedUnits} of ${result.requestedUnits} requested units. ${result.stopped?'Review required. ':''}Review the Amazon tab; no order or payment was made.`;
+    $('note').textContent=`Verified ${result.verifiedUnits} of ${result.requestedUnits} requested units. ${result.verifiedUnits < result.requestedUnits || result.stopped ? 'Some items still need review. ' : ''}${result.safeToOpenCart ? 'The Amazon cart is open.' : 'Amazon needs manual review in the managed tab.'} No order or payment was made.`;
     // Review the same Amazon tab, including any visible challenge or error. Do not open checkout.
     await chrome.tabs.update(tabId,{active:true}).catch(()=>{});
   }catch(e){$('note').textContent=e?.message||'Cart preparation stopped. Check the Amazon tab before retrying.';}
