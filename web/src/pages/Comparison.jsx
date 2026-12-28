@@ -462,59 +462,12 @@ function Decide({ plan, first, onDone, reload }) {
           "The selected vendors will receive their orders. Items selected from online marketplaces will be added to your Buy online list."
         }
         onSubmit={async () => {
-          // Open a blank tab during the user's click so popup blockers do not
-          // block the Amazon handoff after the asynchronous matching workflow.
-          const amazonTab = window.open("about:blank", "_blank");
-          try {
-            await post(`/purchase-requests/${first.id}/decide`, {
-              choices: Object.fromEntries(
-                plan.offers.map((o) => [o.key, pickOf(o)])
-              ),
-            });
-          } catch (error) {
-            if (amazonTab) amazonTab.close();
-            throw error;
-          }
-
-          // The decision is now saved. Amazon matching is a separate step:
-          // a search failure must not make the user think the plan was rolled back.
-          try {
-            const refreshedPlan = await get(`/purchase-requests/${first.id}/plan`);
-            const members = await Promise.all(
-              refreshedPlan.vendors.map((v) => get(`/purchase-requests/${v.request_id}`))
-            );
-            const onlineRequest = members.find(
-              (member) => member.buy_online && member.status === "approved"
-            );
-            if (onlineRequest) {
-              toast("Selections confirmed. Checking products assigned to Amazon…");
-              const cart = await post(
-                `/purchase-requests/${onlineRequest.id}/amazon/prepare-cart`,
-                {}
-              );
-              if (cart.cart_url) {
-                if (amazonTab) amazonTab.location.href = cart.cart_url;
-                else window.location.assign(cart.cart_url);
-                toast(
-                  cart.status === "CART_VERIFIED"
-                    ? "Amazon items were verified in the saved Browserless account. Open Amazon with that same account to review."
-                    : cart.message || "Amazon cart needs review. Check the saved account's cart before retrying.",
-                  cart.status === "CART_VERIFIED" ? "success" : "error"
-                );
-              } else {
-                if (amazonTab) amazonTab.close();
-                toast(cart.message || "No Amazon products were selected.");
-              }
-            } else if (amazonTab) {
-              amazonTab.close();
-            }
-          } catch (cartError) {
-            if (amazonTab) amazonTab.close();
-            toast(
-              `Plan confirmed, but automatic Amazon matching needs review: ${cartError.message}. Use the Amazon product search below.`,
-              "error"
-            );
-          }
+          await post(`/purchase-requests/${first.id}/decide`, {
+            choices: Object.fromEntries(plan.offers.map((o) => [o.key, pickOf(o)])),
+          });
+          // Do not mutate a remote Amazon cart just because the plan was confirmed.
+          // The admin reviews selected listings and explicitly chooses the cart method.
+          toast("Selections confirmed. Review the Amazon product matches and prepare the selected cart from the buying plan.");
 
           close();
           onDone();
@@ -764,14 +717,44 @@ function AmazonShopping({ requestId, rows }) {
   const [cartResult, setCartResult] = useState(null);
   const [cartJob, setCartJob] = useState(null);
   const [error, setError] = useState("");
+  const [localNotice, setLocalNotice] = useState("");
 
   const search = async (row) => {
-    setBusy(row.name); setError("");
+    setBusy(row.name); setError(""); setLocalNotice("");
+    setSelected((old) => { const next = { ...old }; delete next[row.name]; return next; });
     try {
       const data = await post(`/purchase-requests/${requestId}/amazon/search`, { item_name: row.name });
       setResults((old) => ({ ...old, [row.name]: data.products || [] }));
     } catch (e) { setError(e.message || "Amazon search failed"); }
     finally { setBusy(""); }
+  };
+
+  const searchAll = async () => {
+    setBusy("search-all"); setError(""); setSelected({}); setLocalNotice(""); setCartResult(null); setCartUrl("");
+    const failed = [];
+    try {
+      for (const row of rows) {
+        try {
+          const data = await post(`/purchase-requests/${requestId}/amazon/search`, { item_name: row.name });
+          setResults((old) => ({ ...old, [row.name]: data.products || [] }));
+        } catch { failed.push(row.name); }
+      }
+      if (failed.length) setError(`Could not search ${failed.length} item(s): ${failed.join(", ")}. Retry those searches individually.`);
+    } finally { setBusy(""); }
+  };
+
+  const selectTopMatches = () => {
+    const next = {}, seen = new Set();
+    for (const row of rows) {
+      const product = results[row.name]?.[0];
+      if (!product || seen.has(product.asin) || Object.keys(next).length >= 30) continue;
+      const quantity = Number(row.qty);
+      if (!Number.isInteger(quantity) || quantity < 1 || quantity > 50) continue;
+      seen.add(product.asin);
+      next[row.name] = { item_name: row.name, asin: product.asin, product_url: product.url, quantity };
+    }
+    setSelected(next); setError(""); setCartResult(null); setCartUrl("");
+    setLocalNotice(`${Object.keys(next).length} top matches selected. Check each listing and quantity before preparing the cart. Items without a unique match were left unselected.`);
   };
 
   const toggle = (row, product, checked) => {
@@ -789,6 +772,7 @@ function AmazonShopping({ requestId, rows }) {
     setError("");
     setCartUrl("");
     setCartResult(null);
+    setLocalNotice("");
   };
 
   const sessionPath = `/purchase-requests/${requestId}/amazon/cart-session`;
@@ -830,6 +814,31 @@ function AmazonShopping({ requestId, rows }) {
     } finally { setBusy(""); setCartJob(null); }
   };
 
+  const prepareLocalCart = async () => {
+    const items = Object.values(selected);
+    if (!items.length) return;
+    setBusy("local"); setError(""); setLocalNotice(""); setCartResult(null); setCartUrl("");
+    try {
+      const plan = await post(`/purchase-requests/${requestId}/amazon/local-cart-plan`, { items });
+      const id = crypto.randomUUID();
+      const message = await new Promise((resolve, reject) => {
+        const cleanup = () => { clearTimeout(timer); window.removeEventListener("message", receive); };
+        const receive = (event) => {
+          if (event.source !== window || event.origin !== window.location.origin ||
+              event.data?.type !== "PROPERTY_READINESS_CART_REPLY_V1" || event.data.id !== id) return;
+          cleanup();
+          if (event.data.ok === true) resolve(event.data.message);
+          else reject(new Error(event.data.message || "Chrome extension could not open review."));
+        };
+        const timer = setTimeout(() => { cleanup(); reject(new Error("Chrome cart extension not detected. Install the Property Readiness extension and reload this page.")); }, 8000);
+        window.addEventListener("message", receive);
+        window.postMessage({ type: "PROPERTY_READINESS_CART_REQUEST_V1", id, plan }, window.location.origin);
+      });
+      setLocalNotice(message || "Review the selected shopping list in the Chrome extension. No products have been added yet.");
+    } catch (e) { setError(e.message || "Could not prepare the Chrome cart list."); }
+    finally { setBusy(""); }
+  };
+
   const cancelCart = async () => {
     if (!cartJob?.job_id) return;
     try {
@@ -841,7 +850,11 @@ function AmazonShopping({ requestId, rows }) {
   const selectedCount = Object.keys(selected).length;
   return (
     <section className="panel" style={{ marginTop: 16 }}>
-      <div className="pr-head"><div><h3>Amazon product search</h3><p className="muted">Tavily finds live Amazon listings; Claude Haiku matches them to approved items. Select the correct listing for each item. The saved Browserless account adds and verifies available quantities. Any shortfall is shown for review. Review the cart using the same Amazon.in account.</p></div></div>
+      <div className="pr-head"><div><h3>Amazon product search</h3><p className="muted">Tavily finds live Amazon listings; Claude Haiku matches them to approved items. Select the correct listing for each item. Prepare all selected products in your own signed-in Chrome browser using the Property Readiness cart extension, or use the existing Browserless option. Review availability, actual prices and final quantities before checkout.</p></div></div>
+      <div className="pr-actions">
+        <button className="btn ghost sm" disabled={!!busy || !rows.length} onClick={searchAll}>{busy === "search-all" ? "Searching all products…" : `Search all Amazon products (${rows.length})`}</button>
+        <button className="btn ghost sm" disabled={!!busy || !Object.values(results).some((products) => products?.length)} onClick={selectTopMatches}>Select top matches for review</button>
+      </div>
       {rows.map((row) => (
         <div key={row.name} style={{ borderTop: "1px solid var(--line, #ddd)", padding: "12px 0" }}>
           <div className="pr-actions" style={{ justifyContent: "space-between" }}>
@@ -858,8 +871,10 @@ function AmazonShopping({ requestId, rows }) {
         </div>
       ))}
       {error && <p className="error" role="alert">{error}</p>}
+      {localNotice && <p role="status" className="muted">{localNotice}</p>}
       <div className="pr-actions">
-        <button className="btn primary sm" disabled={!selectedCount || !!busy} onClick={() => openCart("add")}>{busy === "add" ? (cartJob?.status === "WAITING_FOR_LOGIN" ? "Waiting for Amazon sign-in…" : cartJob?.status === "AUTHENTICATING" ? "Signing in to Amazon…" : "Adding and verifying…") : `Add selected products to Amazon cart (${selectedCount})`}</button>
+        <button className="btn primary sm" disabled={!selectedCount || !!busy} onClick={prepareLocalCart}>{busy === "local" ? "Preparing Chrome review…" : `Prepare cart in my Chrome (${selectedCount})`}</button>
+        <button className="btn ghost sm" disabled={!selectedCount || !!busy} onClick={() => openCart("add")}>{busy === "add" ? (cartJob?.status === "WAITING_FOR_LOGIN" ? "Waiting for Amazon sign-in…" : cartJob?.status === "AUTHENTICATING" ? "Signing in to Amazon…" : "Adding and verifying…") : `Use Browserless cart (${selectedCount})`}</button>
       </div>
       {cartJob && <div className="panel" style={{ marginTop: 12, padding: 12 }} role="status">
         <strong>{cartJob.status === "WAITING_FOR_LOGIN" ? "Amazon session needs your attention" : "Preparing Amazon cart"}</strong>

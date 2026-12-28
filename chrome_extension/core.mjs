@@ -1,0 +1,123 @@
+export const CART_URL = 'https://www.amazon.in/gp/cart/view.html';
+export const APP_ORIGINS = new Set([
+  'https://agent-1-gdf0.onrender.com', 'https://property-readiness-web.onrender.com',
+  'http://localhost:5173', 'http://127.0.0.1:5173',
+]);
+export const isAmazon = url => {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && ['www.amazon.in', 'amazon.in'].includes(u.hostname) &&
+      !u.port && !u.username && !u.password;
+  } catch { return false; }
+};
+export function validatePlan(raw, now = Date.now()) {
+  if (!raw || raw.version !== 1 || !Number.isSafeInteger(raw.request_id) || raw.request_id <= 0 ||
+      !Number.isFinite(raw.expires_at) || raw.expires_at * 1000 <= now || raw.expires_at * 1000 > now + 660_000 ||
+      !Array.isArray(raw.items) || raw.items.length < 1 || raw.items.length > 30) {
+    throw new Error('The shopping list is invalid or has expired. Prepare a fresh approved list.');
+  }
+  const asins = new Set(), names = new Set();
+  const items = raw.items.map(item => {
+    if (!item || typeof item.item_name !== 'string' || item.item_name.length < 2 || item.item_name.length > 200 ||
+        typeof item.asin !== 'string' || !/^[A-Z0-9]{10}$/.test(item.asin) ||
+        !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 50 ||
+        item.product_url !== `https://www.amazon.in/dp/${item.asin}`) {
+      throw new Error('The list contains an invalid product, link or quantity.');
+    }
+    const name = item.item_name.trim().toLowerCase();
+    if (asins.has(item.asin) || !name || names.has(name)) throw new Error('Duplicate products are not supported.');
+    asins.add(item.asin); names.add(name);
+    return {item_name: item.item_name, asin: item.asin, quantity: item.quantity, product_url: item.product_url};
+  });
+  return {version: 1, request_id: raw.request_id, expires_at: raw.expires_at, items};
+}
+
+// All mutation is delegated to a deliberately narrow adapter. Never retry an add
+// or modify/delete pre-existing cart items. Uncertain actions halt the batch.
+export async function processBatch(items, adapter, onProgress = () => {}, cancelled = () => false) {
+  const out = [];
+  let cart, stop = '', safeToOpenCart = true;
+  const report = result => { out.push(result); onProgress([...out]); };
+  const result = (item, status, message, details = {}) => ({...item, status, message, ...details});
+  try { cart = await adapter.inspectCart(); } catch { cart = {status:'UNRECOGNIZED', message:'Could not inspect the current cart.'}; }
+  if (cart.status !== 'READY') {
+    stop = cart.message || 'Amazon cart could not be verified.';
+    safeToOpenCart = false;
+  }
+  for (const item of items) {
+    if (cancelled()) stop ||= 'Stopped by the admin.';
+    if (stop) { report(result(item, 'NOT_ATTEMPTED', stop)); continue; }
+    const existing = cart.quantities[item.asin];
+    if (existing !== undefined) {
+      if (!Number.isInteger(existing) || existing <= 0) {
+        stop = 'A matching cart item has an unreadable quantity. Review before retrying.';
+        report(result(item, 'NEEDS_REVIEW', stop));
+      } else if (existing > item.quantity) {
+        stop = 'The existing cart contains more units than approved. No quantity was changed.';
+        report(result(item, 'NEEDS_REVIEW', stop, {cart_quantity:existing}));
+      } else {
+        report(result(item, existing === item.quantity ? 'VERIFIED' : 'PARTIAL',
+          'Existing cart quantity retained; no duplicate units added.',
+          {cart_quantity:existing, remaining_quantity:item.quantity-existing}));
+      }
+      continue;
+    }
+    let attempt;
+    try { attempt = await adapter.add(item); } catch {
+      // A lost browser response may mean the click happened. Never repeat it.
+      attempt = {status:'BLOCKED', message:'The browser stopped responding. Check the actual cart before another attempt.'};
+    }
+    if (attempt.status === 'OUT_OF_STOCK' || attempt.status === 'UNAVAILABLE') {
+      report(result(item, attempt.status, attempt.message, {available_stock:attempt.available_stock, remaining_quantity:item.quantity}));
+      continue;
+    }
+    if (attempt.status !== 'ATTEMPTED') {
+      stop = attempt.message || 'Amazon needs manual review.';
+      safeToOpenCart = !['BLOCKED','UNRECOGNIZED'].includes(attempt.status);
+      report(result(item, attempt.status, stop, {available_stock:attempt.available_stock}));
+      continue;
+    }
+    try { cart = await adapter.inspectCart(); } catch { cart = {status:'UNRECOGNIZED'}; }
+    if (cart.status !== 'READY') {
+      stop = cart.message || 'Cart verification failed. Do not repeat the add without checking the cart.';
+      safeToOpenCart = false;
+      report(result(item, 'NEEDS_REVIEW', stop, {available_stock:attempt.available_stock}));
+      continue;
+    }
+    const actual = cart.quantities[item.asin];
+    const details = {available_stock:attempt.available_stock, attempted_quantity:attempt.attempted_quantity};
+    if (!Number.isInteger(actual) || actual <= 0 || actual > item.quantity || actual > attempt.attempted_quantity) {
+      stop = 'The add was not confirmed at the expected quantity. Check Amazon before retrying.';
+      report(result(item, 'NEEDS_REVIEW', stop, {...details, cart_quantity:Number.isInteger(actual)?actual:undefined}));
+      continue;
+    }
+    report(result(item, actual === item.quantity ? 'VERIFIED' : 'PARTIAL',
+      actual === item.quantity ? 'ASIN and requested quantity verified in active cart.' :
+        `Verified ${actual} of ${item.quantity} requested units; ${item.quantity - actual} still needed.`,
+      {...details, cart_quantity:actual, remaining_quantity:item.quantity-actual}));
+  }
+  // One final read-only verification for all claimed items, on the current same-account cart.
+  if (safeToOpenCart && out.some(x => ['VERIFIED','PARTIAL'].includes(x.status))) {
+    let final;
+    try { final = await adapter.inspectCart(); } catch { final = {status:'UNRECOGNIZED'}; }
+    for (const row of out) {
+      if (!['VERIFIED','PARTIAL'].includes(row.status)) continue;
+      const qty = final.status === 'READY' ? final.quantities[row.asin] : undefined;
+      if (qty !== row.cart_quantity) {
+        row.status = 'NEEDS_REVIEW'; row.message = 'Final cart check did not confirm the previously seen quantity.';
+        delete row.cart_quantity; delete row.remaining_quantity;
+      }
+    }
+    onProgress([...out]);
+    if (final.status !== 'READY') safeToOpenCart = false;
+  } else if (!safeToOpenCart) {
+    for (const row of out) if (['VERIFIED','PARTIAL'].includes(row.status)) {
+      row.status = 'NEEDS_REVIEW'; row.message = 'Final cart verification could not be completed.';
+      delete row.cart_quantity; delete row.remaining_quantity;
+    }
+    onProgress([...out]);
+  }
+  return {rows:out, stopped:stop, safeToOpenCart,
+    verifiedUnits:out.reduce((sum, row) => sum + (['VERIFIED','PARTIAL'].includes(row.status) ? row.cart_quantity : 0), 0),
+    requestedUnits:items.reduce((sum, item) => sum + item.quantity, 0)};
+}
