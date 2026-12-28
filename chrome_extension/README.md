@@ -31,3 +31,14 @@ Older versions did not track quantities by request. Start with a genuinely new p
 
 ### Cart quantity verification
 The extension reads quantity from active, ASIN-matching cart rows, including numeric row quantity metadata, quantity steppers, and labeled controls. Conflicting or missing quantity evidence is never treated as success. If the exact ASIN is already present but quantity is unreadable, the item stays for manual review (no repeat add), and other distinct approved products can be processed. A missing or different ASIN, an unexpected new product, an excessive quantity increase, or a sign-in/security challenge still stops the batch.
+
+### Update recovery (v0.1.6)
+
+The extension validates the originating website, job identity and shopping list
+before displaying an actionable review and again when starting. A review from an
+older or partially updated extension cannot start a cart operation. Replace all
+extension files together in the same folder, click Reload in Chrome Extensions,
+close stale review tabs, and refresh the Property Readiness website. Open a new
+review from the purchase request. The return-to-app button helps recover from an
+invalid review without changing the Amazon cart. A running review must finish or
+close before starting another. The existing v0.1.5 quantity journal is retained.
