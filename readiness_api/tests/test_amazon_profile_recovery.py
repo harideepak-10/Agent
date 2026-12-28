@@ -22,6 +22,10 @@ class Locator:
     def first(self):
         return self
 
+    def nth(self, index):
+        assert index < self.n
+        return self
+
     async def count(self):
         return self.n
 
@@ -157,17 +161,16 @@ class ProfileRegressionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_saved_for_later_does_not_count_as_active_cart(self):
         page = Page({CART: {"locators": {
-            "#sc-active-cart": visible(),
+            "#sc-active-cart": visible(), "#sc-empty-cart": visible(),
             f"[data-asin='{ASIN}']": visible(),
         }}})
         result = await service._verify_cart(page, [ITEM], "amazon.in")
         self.assertEqual(result[0]["status"], "NOT_VERIFIED")
 
     async def test_cart_checks_quantity_in_visible_active_row(self):
-        selector = "select[name='quantity'], input[name='quantity'], input[data-a-id='quantity']"
         page = Page({CART: {"locators": {
-            "#sc-active-cart": visible(),
-            f"#sc-active-cart [data-asin='{ASIN}']:visible": visible(children={selector: visible("2")}),
+            "#sc-active-cart": visible(), service._CART_ROWS: visible(),
+            f"{service._CART_ROW_BASE}[data-asin='{ASIN}']:visible": visible(children={service._CART_QUANTITY_INPUT: visible("2")}),
         }}})
         result = await service._verify_cart(page, [ITEM], "amazon.in")
         self.assertEqual(result[0]["status"], "VERIFIED_IN_CART")
@@ -180,7 +183,7 @@ class ProfileRegressionTests(unittest.IsolatedAsyncioTestCase):
             await service._verify_cart(Page(), [ITEM], "amazon.in")
 
     async def test_mock_browser_adds_requested_quantity_and_verifies_cart(self):
-        cart_locators = {"#sc-active-cart": visible(), GREETING: visible("Hello, Example")}
+        cart_locators = {"#sc-active-cart": visible(), "#sc-empty-cart": visible(), GREETING: visible("Hello, Example")}
         select = visible("1")
         select.evaluate = AsyncMock(return_value=["1", "2", "3"])
         async def select_value(value, **kwargs):
@@ -190,8 +193,10 @@ class ProfileRegressionTests(unittest.IsolatedAsyncioTestCase):
         button.is_enabled = AsyncMock(return_value=True)
         async def click(**kwargs):
             qty = select.select_option.await_args.args[0]
-            cart_locators[f"#sc-active-cart [data-asin='{ASIN}']:visible"] = visible(children={
-                "select[name='quantity'], input[name='quantity'], input[data-a-id='quantity']": visible(qty),
+            cart_locators.pop("#sc-empty-cart", None)
+            cart_locators[service._CART_ROWS] = visible()
+            cart_locators[f"{service._CART_ROW_BASE}[data-asin='{ASIN}']:visible"] = visible(children={
+                service._CART_QUANTITY_INPUT: visible(qty),
             })
         button.click = AsyncMock(side_effect=click)
         page = Page({
@@ -217,12 +222,14 @@ class ProfileRegressionTests(unittest.IsolatedAsyncioTestCase):
         browser.close.assert_awaited_once()
 
     async def test_only_one_stock_adds_one_and_verifies_partial_cart(self):
-        cart_locators = {"#sc-active-cart": visible(), GREETING: visible("Hello, Example")}
+        cart_locators = {"#sc-active-cart": visible(), "#sc-empty-cart": visible(), GREETING: visible("Hello, Example")}
         button = visible()
         button.is_enabled = AsyncMock(return_value=True)
         async def click(**kwargs):
-            cart_locators[f"#sc-active-cart [data-asin='{ASIN}']:visible"] = visible(children={
-                "select[name='quantity'], input[name='quantity'], input[data-a-id='quantity']": visible("1"),
+            cart_locators.pop("#sc-empty-cart", None)
+            cart_locators[service._CART_ROWS] = visible()
+            cart_locators[f"{service._CART_ROW_BASE}[data-asin='{ASIN}']:visible"] = visible(children={
+                service._CART_QUANTITY_INPUT: visible("1"),
             })
         button.click = AsyncMock(side_effect=click)
         page = Page({
@@ -313,6 +320,131 @@ class ProfileRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("remaining_quantity", lost)
         excess = service._merge_cart_verification(attempt, {**ITEM, "status": "QUANTITY_MISMATCH", "cart_quantity": 3})
         self.assertEqual(excess["status"], "QUANTITY_MISMATCH")
+
+    async def test_waits_for_delayed_acknowledgement_before_leaving_product(self):
+        button = visible()
+        button.is_enabled = AsyncMock(return_value=True)
+        button.click = AsyncMock()
+        locators = {GREETING: visible("Hello, Example"), "#availability": visible("Only 1 left in stock."),
+                    "#add-to-cart-button": button}
+        page = Page({ITEM["product_url"]: {"locators": locators}})
+        waits = []
+        async def wait(ms):
+            if button.click.await_count:
+                waits.append(ms)
+                if len(waits) == 4:
+                    locators[service._ADD_CONFIRMATIONS[-1]] = visible("Added to Cart")
+        page.wait_for_timeout = wait
+        result = await service._add_one(page, ITEM, "amazon.in")
+        self.assertEqual(result["add_confirmation"], "observed")
+        self.assertEqual(result["attempted_quantity"], 1)
+        self.assertEqual(len(waits), 4)
+        button.click.assert_awaited_once()
+
+    async def test_delayed_active_cart_row_and_stepper_quantity(self):
+        locators = {"#sc-active-cart": visible(), GREETING: visible("Hello, Example")}
+        page = Page({CART: {"locators": locators}})
+        called = []
+        async def wait(ms):
+            called.append(ms)
+            if len(called) == 3:
+                locators[service._CART_ROWS] = visible()
+                locators[f"{service._CART_ROW_BASE}[data-asin='{ASIN}']:visible"] = visible(
+                    children={service._CART_QUANTITY_TEXT[0]: visible("1")})
+        page.wait_for_timeout = wait
+        result = await service._verify_cart(page, [ITEM], "amazon.in")
+        self.assertEqual(result[0]["cart_quantity"], 1)
+        self.assertEqual(result[0]["status"], "QUANTITY_MISMATCH")
+        self.assertEqual(len(called), 4)
+
+    async def test_cart_quantity_conflict_is_not_verified(self):
+        cart_row = visible(children={service._CART_QUANTITY_INPUT: visible("2"),
+                                     service._CART_QUANTITY_TEXT[0]: visible("1")})
+        self.assertIsNone(await service._read_cart_quantity(cart_row))
+
+    async def test_cart_retry_is_read_only_and_recovers_delayed_stock(self):
+        page = Page()
+        attempt = {**ITEM, "status": "ADD_ATTEMPTED", "available_stock": 1, "attempted_quantity": 1}
+        first = {**ITEM, "status": "NOT_VERIFIED"}
+        second = {**ITEM, "status": "QUANTITY_MISMATCH", "cart_quantity": 1}
+        with patch.object(service, "_verify_cart", AsyncMock(side_effect=[[first], [second]])) as verify:
+            result = await service._verify_after_add(page, [attempt], "amazon.in")
+        self.assertEqual(verify.await_count, 2)
+        merged = service._merge_cart_verification(attempt, result[0])
+        self.assertEqual(merged["status"], "PARTIALLY_VERIFIED_IN_CART")
+        self.assertEqual(merged["remaining_quantity"], 1)
+
+    async def test_cart_retry_stops_if_challenge_appears(self):
+        page = Page()
+        attempt = {**ITEM, "status": "ADD_ATTEMPTED"}
+        first = {**ITEM, "status": "NOT_VERIFIED"}
+        async def wait(ms):
+            page.url = HOME + "ap/cvf"
+        page.wait_for_timeout = wait
+        with patch.object(service, "_verify_cart", AsyncMock(return_value=[first])) as verify:
+            result = await service._verify_after_add(page, [attempt], "amazon.in")
+        verify.assert_awaited_once()
+        self.assertEqual(result[0]["status"], "MANUAL_ACTION_REQUIRED")
+
+    async def test_cart_retry_is_bounded_if_item_never_appears(self):
+        page = Page()
+        attempt = {**ITEM, "status": "ADD_ATTEMPTED", "available_stock": 1}
+        missing = {**ITEM, "status": "NOT_VERIFIED"}
+        with patch.object(service, "_verify_cart", AsyncMock(return_value=[missing])) as verify:
+            result = await service._verify_after_add(page, [attempt], "amazon.in")
+        self.assertEqual(verify.await_count, 3)
+        merged = service._merge_cart_verification(attempt, result[0])
+        self.assertEqual(merged["status"], "NOT_VERIFIED")
+        self.assertIn("only 1 unit(s) in stock", merged["message"])
+        self.assertIsNone(merged["cart_quantity"])
+
+    async def test_product_variant_mismatch_stops_before_click(self):
+        button = visible()
+        button.click = AsyncMock()
+        page = Page({ITEM["product_url"]: {"locators": {
+            GREETING: visible("Hello, Example"), "#availability": visible("Only 1 left in stock."),
+            "#add-to-cart-button": button,
+            "input#ASIN, #addToCart input[name='ASIN']": visible("B012345678"),
+        }}})
+        result = await service._add_one(page, ITEM, "amazon.in")
+        self.assertEqual(result["status"], "MANUAL_REVIEW")
+        button.click.assert_not_awaited()
+
+    async def test_add_click_timeout_is_uncertain_not_repeated(self):
+        button = visible()
+        button.is_enabled = AsyncMock(return_value=True)
+        button.click = AsyncMock(side_effect=TimeoutError("uncertain"))
+        page = Page({ITEM["product_url"]: {"locators": {
+            GREETING: visible("Hello, Example"), "#availability": visible("Only 1 left in stock."),
+            "#add-to-cart-button": button,
+        }}})
+        result = await service._add_one(page, ITEM, "amazon.in")
+        self.assertEqual(result["status"], "ADD_ATTEMPTED")
+        self.assertEqual(result["add_confirmation"], "uncertain")
+        button.click.assert_awaited_once()
+
+    async def test_unacknowledged_first_add_stops_other_mutations_if_not_verified(self):
+        second = {"asin": "B012345678", "item_name": "Chair", "quantity": 1, "product_url": HOME + "dp/B012345678"}
+        page = Page()
+        context = SimpleNamespace(pages=[page], cookies=AsyncMock(return_value=[]))
+        browser = SimpleNamespace(contexts=[context], close=AsyncMock())
+        pw = SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=AsyncMock(return_value=browser)))
+        manager = AsyncMock()
+        manager.__aenter__.return_value = pw
+        initial = [{**item, "status": "NOT_VERIFIED"} for item in (ITEM, second)]
+        attempt = {**ITEM, "status": "ADD_ATTEMPTED", "add_confirmation": "not_observed", "attempted_quantity": 1}
+        with patch("playwright.async_api.async_playwright", return_value=manager), \
+             patch.object(service.settings, "browserless_api_key", "test-only"), \
+             patch.object(service.settings, "browserless_profile", "amazon-in"), \
+             patch.object(service, "_ensure_authenticated", AsyncMock()), \
+             patch.object(service, "_verify_cart", AsyncMock(return_value=initial)), \
+             patch.object(service, "_verify_after_add", AsyncMock(return_value=[initial[0]])), \
+             patch.object(service, "_add_one", AsyncMock(return_value=attempt)) as add:
+            result = await service.add_approved_items_to_cart([ITEM, second])
+        add.assert_awaited_once_with(page, ITEM, "amazon.in")
+        self.assertEqual(result["selected_items"][0]["status"], "NOT_VERIFIED")
+        self.assertEqual(result["selected_items"][1]["status"], "NOT_ATTEMPTED")
+        self.assertEqual(result["verified_units"], 0)
 
     async def test_retry_does_not_add_already_verified_item(self):
         page = Page()
