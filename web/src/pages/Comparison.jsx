@@ -1,5 +1,6 @@
 
 import { get, post } from "../api";
+import { cartSelection, isAmazonStore, rankAmazonProducts, searchAmazonRows } from "../amazonReview";
 import { STAFF, useAuth } from "../auth";
 import Icon from "../icons";
 import { useEffect, useRef, useState } from "react";
@@ -17,6 +18,7 @@ export default function Comparison({ prs, onChange }) {
   const toast = useToast();
   const [modal, open] = useModal();
   const first = prs[0];
+  const [searchAfterConfirm, setSearchAfterConfirm] = useState(false);
 
   const { data: loaded, error, reload } = useLoad(async () => {
     const plan = await get(`/purchase-requests/${first.id}/plan`);
@@ -67,7 +69,10 @@ export default function Comparison({ prs, onChange }) {
       <Decide
         plan={plan}
         first={first}
-        onDone={refresh}
+        onDone={(searchAmazon) => {
+          if (searchAmazon) setSearchAfterConfirm(true);
+          refresh();
+        }}
         reload={reload}
       />
     );
@@ -262,8 +267,14 @@ export default function Comparison({ prs, onChange }) {
         </div>
       )}
 
-      {!pending.length && onlinePr && amazonRows.length > 0 && (
-        <AmazonShopping requestId={onlinePr.id} rows={amazonRows} />
+      {staff && !pending.length && onlinePr?.status === "approved" && amazonRows.length > 0 && (
+        <AmazonShopping
+          key={`${onlinePr.id}:${JSON.stringify(amazonRows)}`}
+          requestId={onlinePr.id}
+          rows={amazonRows}
+          autoSearch={searchAfterConfirm}
+          onSearchStarted={() => setSearchAfterConfirm(false)}
+        />
       )}
 
       {vendorPrs
@@ -449,17 +460,19 @@ function Decide({ plan, first, onDone, reload }) {
     .filter((v) => ["sent", "approved"].includes(v.status))
     .map((v) => v.vendor);
 
-  const confirm = () =>
+  const amazonCount = plan.offers.filter((o) => isAmazonStore(pickOf(o))).length;
+  const confirm = (searchAmazon = false) =>
     open((close) => (
       <Modal
         title="Confirm who supplies what?"
-        ok="Confirm plan"
+        ok={searchAmazon ? "Confirm plan & search Amazon" : "Confirm plan"}
         onClose={close}
         text={
           (waiting.length
             ? `${waiting.join(", ")} haven't replied yet; their requests will be closed. `
             : "") +
-          "The selected vendors will receive their orders. Items selected from online marketplaces will be added to your Buy online list."
+          "The selected vendors will receive their orders. Items selected from online marketplaces will be added to your Buy online list." +
+          (searchAmazon ? " Then the agent will search every item assigned to Amazon and select the strongest matches for your review. Nothing is added to Amazon yet." : "")
         }
         onSubmit={async () => {
           await post(`/purchase-requests/${first.id}/decide`, {
@@ -467,10 +480,10 @@ function Decide({ plan, first, onDone, reload }) {
           });
           // Do not mutate a remote Amazon cart just because the plan was confirmed.
           // The admin reviews selected listings and explicitly chooses the cart method.
-          toast("Selections confirmed. Review the Amazon product matches and prepare the selected cart from the buying plan.");
+          toast(searchAmazon ? "Selections confirmed. Searching Amazon products…" : "Selections confirmed.");
 
           close();
-          onDone();
+          onDone(searchAmazon);
         }}
       >
         <div className="approve-lines">
@@ -674,10 +687,11 @@ function Decide({ plan, first, onDone, reload }) {
           : "No active vendors are registered for these item categories. The AI checks the supported online marketplaces; any available prices appear above for selection."}
       </p>
 
+      {staff && amazonCount > 0 && <p className="muted">Search Amazon confirms the buying plan first, then searches all {amazonCount} Amazon-assigned items and selects matches for review.</p>}
       {staff && (
         <div className="pr-actions" style={{ marginTop: 12 }}>
-          <button className="btn primary sm" onClick={confirm}>
-            Confirm selections
+          <button className="btn primary sm" onClick={() => confirm(amazonCount > 0)}>
+            {amazonCount > 0 ? `Search Amazon (${amazonCount})` : "Confirm selections"}
           </button>
           <button className="btn ghost sm" onClick={() => checkOnline(false)}>
             Check online prices again
@@ -709,7 +723,7 @@ export function groupRequests(prs) {
 }
 
 
-function AmazonShopping({ requestId, rows }) {
+function AmazonShopping({ requestId, rows, autoSearch = false, onSearchStarted }) {
   const [results, setResults] = useState({});
   const [selected, setSelected] = useState({});
   const [busy, setBusy] = useState("");
@@ -719,60 +733,78 @@ function AmazonShopping({ requestId, rows }) {
   const [error, setError] = useState("");
   const [localNotice, setLocalNotice] = useState("");
 
+  const [searchErrors, setSearchErrors] = useState({});
+  const [progress, setProgress] = useState(null);
+  const started = useRef(false);
+  const searchItem = (row) =>
+    post(`/purchase-requests/${requestId}/amazon/search`, { item_name: row.name });
+  const resetCartState = () => {
+    setError(""); setLocalNotice(""); setCartResult(null); setCartUrl("");
+  };
+
   const search = async (row) => {
-    setBusy(row.name); setError(""); setLocalNotice("");
-    setSelected((old) => { const next = { ...old }; delete next[row.name]; return next; });
+    setBusy(row.name); resetCartState();
+    const nextResults = { ...results };
+    delete nextResults[row.name];
+    const nextSelected = { ...selected };
+    delete nextSelected[row.name];
+    const nextErrors = { ...searchErrors };
+    delete nextErrors[row.name];
+    setResults(nextResults); setSelected(nextSelected); setSearchErrors(nextErrors);
     try {
-      const data = await post(`/purchase-requests/${requestId}/amazon/search`, { item_name: row.name });
-      setResults((old) => ({ ...old, [row.name]: data.products || [] }));
-    } catch (e) { setError(e.message || "Amazon search failed"); }
+      const data = await searchItem(row);
+      nextResults[row.name] = rankAmazonProducts(data?.products);
+      setResults({ ...nextResults });
+      const used = new Set(Object.values(nextSelected).map(item => item.asin));
+      const top = rows.filter((r) => r.name.trim().toLowerCase() === row.name.trim().toLowerCase()).length === 1
+        ? cartSelection(row, nextResults[row.name][0]) : null;
+      if (top && !used.has(top.asin) && Object.keys(nextSelected).length < 30) nextSelected[row.name] = top;
+      setSelected({ ...nextSelected });
+    } catch (e) { setSearchErrors({ ...nextErrors, [row.name]: e.message || "Amazon search failed" }); }
     finally { setBusy(""); }
   };
 
   const searchAll = async () => {
-    setBusy("search-all"); setError(""); setSelected({}); setLocalNotice(""); setCartResult(null); setCartUrl("");
-    const failed = [];
+    setBusy("search-all"); resetCartState(); setResults({}); setSelected({}); setSearchErrors({});
     try {
-      for (const row of rows) {
-        try {
-          const data = await post(`/purchase-requests/${requestId}/amazon/search`, { item_name: row.name });
-          setResults((old) => ({ ...old, [row.name]: data.products || [] }));
-        } catch { failed.push(row.name); }
-      }
-      if (failed.length) setError(`Could not search ${failed.length} item(s): ${failed.join(", ")}. Retry those searches individually.`);
-    } finally { setBusy(""); }
+      const batch = await searchAmazonRows(rows, searchItem, (current, total, name) => setProgress({ current, total, name }));
+      setResults(batch.results);
+      setSelected(batch.selected);
+      setSearchErrors(batch.failed);
+    } finally { setBusy(""); setProgress(null); }
   };
 
-  const selectTopMatches = () => {
-    const next = {}, seen = new Set();
-    for (const row of rows) {
-      const product = results[row.name]?.[0];
-      if (!product || seen.has(product.asin) || Object.keys(next).length >= 30) continue;
-      const quantity = Number(row.qty);
-      if (!Number.isInteger(quantity) || quantity < 1 || quantity > 50) continue;
-      seen.add(product.asin);
-      next[row.name] = { item_name: row.name, asin: product.asin, product_url: product.url, quantity };
-    }
-    setSelected(next); setError(""); setCartResult(null); setCartUrl("");
-    setLocalNotice(`${Object.keys(next).length} top matches selected. Check each listing and quantity before preparing the cart. Items without a unique match were left unselected.`);
-  };
+  useEffect(() => {
+    if (!autoSearch || started.current) return;
+    started.current = true;
+    onSearchStarted?.();
+    void searchAll();
+  }, [autoSearch]);
 
   const toggle = (row, product, checked) => {
     const key = row.name;
-    if (checked && !selected[key] && Object.keys(selected).length >= 30) {
-      setError("Amazon cart handoff supports up to 30 selected products at a time.");
-      return;
+    if (checked) {
+      const item = cartSelection(row, product);
+      if (!item || rows.filter((r) => r.name.trim().toLowerCase() === row.name.trim().toLowerCase()).length !== 1) {
+        setError("This item needs manual review: the approved line must be unique and its quantity must be 1–50 whole units.");
+        return;
+      }
+      if (!selected[key] && Object.keys(selected).length >= 30) {
+        setError("Amazon cart handoff supports up to 30 selected products at a time.");
+        return;
+      }
+      if (Object.values(selected).some((x) => x.item_name !== row.name && x.asin === item.asin)) {
+        setError("That Amazon listing is already selected for another item. Choose a different listing.");
+        return;
+      }
     }
     setSelected((old) => {
       const next = { ...old };
-      if (checked) next[key] = { item_name: row.name, asin: product.asin, product_url: product.url, quantity: Math.max(1, Math.round(row.qty || 1)) };
+      if (checked) next[key] = cartSelection(row, product);
       else delete next[key];
       return next;
     });
-    setError("");
-    setCartUrl("");
-    setCartResult(null);
-    setLocalNotice("");
+    resetCartState();
   };
 
   const sessionPath = `/purchase-requests/${requestId}/amazon/cart-session`;
@@ -848,18 +880,29 @@ function AmazonShopping({ requestId, rows }) {
   };
 
   const selectedCount = Object.keys(selected).length;
+  const searchedCount = Object.keys(results).length + Object.keys(searchErrors).length;
+  const unselectedCount = rows.length - selectedCount;
+  const knownTotal = Object.values(selected).reduce((total, item) => {
+    const product = results[item.item_name]?.find((p) => p.asin === item.asin);
+    return total + (Number.isFinite(product?.price) ? product.price * item.quantity : 0);
+  }, 0);
+  const unknownPrices = Object.values(selected).filter((item) => !Number.isFinite(results[item.item_name]?.find((p) => p.asin === item.asin)?.price)).length;
   return (
     <section className="panel" style={{ marginTop: 16 }}>
-      <div className="pr-head"><div><h3>Amazon product search</h3><p className="muted">Tavily finds live Amazon listings; Claude Haiku matches them to approved items. Select the correct listing for each item. Prepare all selected products in your own signed-in Chrome browser using the Property Readiness cart extension, or use the existing Browserless option. Review availability, actual prices and final quantities before checkout.</p></div></div>
+      <div className="pr-head"><div><h3>Amazon product search</h3><p className="muted">Search every Amazon-assigned item at once. Top matches are selected automatically for review. You can change a listing before preparing your cart.</p></div></div>
       <div className="pr-actions">
-        <button className="btn ghost sm" disabled={!!busy || !rows.length} onClick={searchAll}>{busy === "search-all" ? "Searching all products…" : `Search all Amazon products (${rows.length})`}</button>
-        <button className="btn ghost sm" disabled={!!busy || !Object.values(results).some((products) => products?.length)} onClick={selectTopMatches}>Select top matches for review</button>
+        <button className={`btn ${searchedCount ? "ghost" : "primary"} sm`} disabled={!!busy || !rows.length} onClick={searchAll}>{busy === "search-all" ? "Searching Amazon…" : `${searchedCount ? "Search Amazon again" : "Search Amazon"} (${rows.length})`}</button>
       </div>
+      {progress && <p role="status" className="muted">Searching {progress.current} of {progress.total}: {progress.name}</p>}
+      {searchedCount > 0 && !progress && <div role="status" style={{ margin: "8px 0" }}>
+        <strong>{selectedCount} of {rows.length} items selected for review</strong>
+        {unselectedCount > 0 && <p className="muted">{unselectedCount} item(s) not selected. Only the selected products will be sent to Chrome.</p>}
+      </div>}
       {rows.map((row) => (
         <div key={row.name} style={{ borderTop: "1px solid var(--line, #ddd)", padding: "12px 0" }}>
           <div className="pr-actions" style={{ justifyContent: "space-between" }}>
             <strong>{row.name} × {qty(row.qty)}</strong>
-            <button className="btn ghost sm" disabled={!!busy} onClick={() => search(row)}>{busy === row.name ? "Searching…" : "Search Amazon"}</button>
+            {(busy === row.name || Object.hasOwn(results, row.name) || Object.hasOwn(searchErrors, row.name)) && <button className="btn ghost sm" disabled={!!busy} onClick={() => search(row)}>{busy === row.name ? "Searching…" : "Retry item"}</button>}
           </div>
           {(results[row.name] || []).map((product) => (
             <label key={product.asin} style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: "8px 0" }}>
@@ -867,15 +910,20 @@ function AmazonShopping({ requestId, rows }) {
               <span><strong>{product.title}</strong><br /><small className="muted">ASIN: {product.asin}{product.price != null ? ` · ₹${product.price}` : " · Price not verified"}</small><br /><a href={product.url} target="_blank" rel="noreferrer">View on Amazon.in</a>{product.match_reason ? <small className="muted"> · {product.match_reason}</small> : null}</span>
             </label>
           ))}
-          {results[row.name]?.length === 0 && <p className="muted">No verified Amazon.in product links found for this item.</p>}
+          {searchErrors[row.name] && <p className="error" role="alert">{searchErrors[row.name]} — retry this item.</p>}
+          {results[row.name]?.length === 0 && <p className="muted">No matching Amazon.in listing found. Not selected.</p>}
+          {results[row.name]?.length > 0 && !selected[row.name] && <p className="muted">No unique, eligible listing selected. Review the options and approved quantity.</p>}
         </div>
       ))}
       {error && <p className="error" role="alert">{error}</p>}
       {localNotice && <p role="status" className="muted">{localNotice}</p>}
+      {selectedCount > 0 && <p className="muted">Estimated selected total: {knownTotal.toLocaleString("en-IN", { style: "currency", currency: "INR" })}{unknownPrices > 0 ? ` + ${unknownPrices} unverified price(s)` : ""}. Review actual prices and stock on Amazon.</p>}
       <div className="pr-actions">
         <button className="btn primary sm" disabled={!selectedCount || !!busy} onClick={prepareLocalCart}>{busy === "local" ? "Preparing Chrome review…" : `Prepare cart in my Chrome (${selectedCount})`}</button>
-        <button className="btn ghost sm" disabled={!selectedCount || !!busy} onClick={() => openCart("add")}>{busy === "add" ? (cartJob?.status === "WAITING_FOR_LOGIN" ? "Waiting for Amazon sign-in…" : cartJob?.status === "AUTHENTICATING" ? "Signing in to Amazon…" : "Adding and verifying…") : `Use Browserless cart (${selectedCount})`}</button>
       </div>
+      <details className="events" style={{ marginTop: 8 }}><summary>Other cart options</summary>
+        <button className="btn ghost sm" disabled={!selectedCount || !!busy} onClick={() => openCart("add")}>{busy === "add" ? (cartJob?.status === "WAITING_FOR_LOGIN" ? "Waiting for Amazon sign-in…" : cartJob?.status === "AUTHENTICATING" ? "Signing in to Amazon…" : "Adding and verifying…") : `Use Browserless cart (${selectedCount})`}</button>
+      </details>
       {cartJob && <div className="panel" style={{ marginTop: 12, padding: 12 }} role="status">
         <strong>{cartJob.status === "WAITING_FOR_LOGIN" ? "Amazon session needs your attention" : "Preparing Amazon cart"}</strong>
         <p>{cartJob.message}</p>
