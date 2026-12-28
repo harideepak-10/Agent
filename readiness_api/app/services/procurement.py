@@ -656,6 +656,14 @@ def group_members(
     )
 
 
+def lock_group_members(db: Session, pr: PurchaseRequest) -> list[PurchaseRequest]:
+    """Serialize confirmation and comparison writes across all sibling requests."""
+    db.flush()
+    where = PurchaseRequest.group_id == pr.group_id if pr.group_id else PurchaseRequest.id == pr.id
+    return list(db.scalars(select(PurchaseRequest).where(where).order_by(PurchaseRequest.id)
+                           .with_for_update().execution_options(populate_existing=True)))
+
+
 CLOSED = (PRStatus.cancelled, PRStatus.rejected)
 
 
@@ -1509,6 +1517,7 @@ def decide(
     choices: Optional[dict] = None,
     role: Optional[str] = None,
     marketplace_urls: Optional[dict[str, str]] = None,
+    marketplace_tokens: Optional[dict[str, str]] = None,
 ) -> PurchaseRequest:
     result = _decide_plan(
         db,
@@ -1517,6 +1526,7 @@ def decide(
         choices,
         role,
         marketplace_urls,
+        marketplace_tokens,
     )
 
     automate(result, "confirmed")
@@ -1531,6 +1541,7 @@ def _decide_plan(
     choices: Optional[dict] = None,
     role: Optional[str] = None,
     marketplace_urls: Optional[dict[str, str]] = None,
+    marketplace_tokens: Optional[dict[str, str]] = None,
 ) -> PurchaseRequest:
     """
     Directly select a vendor or online marketplace for each item.
@@ -1544,9 +1555,11 @@ def _decide_plan(
 
     Vendor selections use the accepted/catalog price; online selections use the selected marketplace price.
     """
-    from .compare import options
+    from .compare import options, reviewed_marketplace_offer
 
-    members = group_members(db, pr)
+    # Serialize confirmation for a whole plan, including repeated clicks on
+    # different sibling requests. Re-read after acquiring the database locks.
+    members = lock_group_members(db, pr)
 
     vendor_members = [
         member
@@ -1606,69 +1619,72 @@ def _decide_plan(
     }
 
     selected: dict[str, str] = {}
+    selected_listings: dict[str, dict] = {}
 
-    # Validate all selections before modifying requests.
+    if marketplace_tokens is not None and set(choices) != set(opts):
+        raise ProcurementError("The buying plan's items changed. Reload the plan and review every item before confirming.")
+
+    # Validate and resolve every selection once, then use that exact object for
+    # the amount, approved line and cart. Never pick a replacement by store.
     for key, option in opts.items():
-        choice = choices.get(
-            key,
-            option.get("recommended") or "none",
-        )
-
-        vendor_ids = {
-            str(vendor_id)
-            for vendor_id in option.get("vendors", {})
-        }
-
+        choice = choices.get(key, option.get("recommended") or "none")
+        vendor_ids = {str(vendor_id) for vendor_id in option.get("vendors", {})}
         online_options = option.get("online_all") or []
+        if choice == "online":
+            if marketplace_tokens is not None:
+                raise ProcurementError(f"{option['name']}: choose a specific marketplace listing.")
+            if online_options:
+                choice = f"online:{online_options[0].get('store')}"
 
-        valid_online = {
-            f"online:{item.get('store')}"
-            for item in online_options
-            if item.get("store")
-        }
+        if choice.startswith("online:"):
+            store = choice.split(":", 1)[1]
+            supplied_url = (marketplace_urls or {}).get(key)
+            if marketplace_tokens is not None:
+                listing = reviewed_marketplace_offer(pr, option, store, supplied_url, marketplace_tokens.get(key))
+            else:
+                # Legacy clients may send a URL without a token. Accept only
+                # that exact stored listing, not the first result from a store.
+                candidates = [item for item in online_options if item.get("store") == store]
+                if not candidates:
+                    raise ProcurementError(f"{option['name']}: the selected vendor or marketplace is unavailable. Choose another supplier or marketplace.")
+                listing = next((item for item in candidates if marketplace_urls is None or item.get("url") == supplied_url), None)
+                if listing is None:
+                    raise ProcurementError(f"{option['name']}: the marketplace listing changed after your comparison. Refresh the buying plan and review the product before confirming.")
 
-        valid = {"none"} | vendor_ids | valid_online
-
-        # Support the previous generic online selection.
-        if choice == "online" and online_options:
-            choice = f"online:{online_options[0].get('store')}"
-
-        if choice not in valid:
+            url = listing.get("url") or ""
+            if settings.purchasing_market_override == "IN":
+                from .compare import _allowed_shop_url
+                from .amazon_discovery import _amazon_url
+                from ..marketplaces import profile
+                if pr.currency != "INR" or not _allowed_shop_url(url, list(profile("IN").sites)):
+                    raise ProcurementError("Search fresh India prices before confirming marketplace selections.")
+                if store.casefold() == "amazon" and not _amazon_url(url, "amazon.in")[0]:
+                    raise ProcurementError(f"{option['name']}: no direct Amazon.in product link. Search prices again or choose another store.")
+            selected_listings[key] = listing
+        elif choice not in {"none"} | vendor_ids:
             raise ProcurementError(
                 f"{option['name']}: the selected vendor or marketplace is unavailable. "
                 "Choose another supplier or marketplace."
             )
-        if choice.startswith("online:") and marketplace_urls is not None:
-            selected_store = choice.split(":", 1)[1]
-            listing = next((item for item in online_options if item.get("store") == selected_store), None)
-            if not listing or marketplace_urls.get(key) != listing.get("url"):
-                raise ProcurementError(
-                    f"{option['name']}: the marketplace listing changed after your comparison. "
-                    "Refresh the buying plan and review the product before confirming."
-                )
-        if choice.startswith("online:") and settings.purchasing_market_override == "IN":
-            from .compare import _allowed_shop_url
-            from .amazon_discovery import _amazon_url
-            from ..marketplaces import profile
-            store = choice.split(":", 1)[1]
-            listing = next((item for item in online_options if item.get("store") == store), None)
-            url = (listing or {}).get("url") or ""
-            if pr.currency != "INR" or not _allowed_shop_url(url, list(profile("IN").sites)):
-                raise ProcurementError("Search fresh India prices before confirming marketplace selections.")
-            if store.casefold() == "amazon" and not _amazon_url(url, "amazon.in")[0]:
-                raise ProcurementError(f"{option['name']}: no direct Amazon.in product link. Search prices again or choose another store.")
         selected[key] = choice
+
+    if marketplace_tokens is not None and set(marketplace_tokens) != set(selected_listings):
+        raise ProcurementError("Marketplace selections do not match the reviewed items. Reload the buying plan.")
 
     if (pr.gap_report or {}).get("india_reference_prices"):
         if not (pr.gap_report or {}).get("online_checked_at"):
             raise ProcurementError("Check Indian marketplace prices before confirming selections.")
-        selected_total = 0.0
-        for key, choice in selected.items():
-            if choice.startswith("online:"):
-                store = choice.split(":", 1)[1]
-                selected_total += opts[key]["qty"] * next(x["price"] for x in opts[key]["online_all"] if x["store"] == store)
-        total = round(selected_total, 2)
-        level = _admin_gate(pr, role, total)
+
+    # Approval limits must cover the actual selected price, not just the
+    # original catalog estimate or a newer unrelated marketplace result.
+    selected_total = sum(
+        opts[key]["qty"] * (selected_listings[key]["price"] if key in selected_listings
+                             else opts[key]["vendors"].get(choice, 0))
+        for key, choice in selected.items() if choice != "none"
+    )
+    selected_total = round(selected_total, 2)
+    level = _admin_gate(pr, role, max(total, selected_total))
+    total = selected_total
 
     deferred_items = [opts[key]["name"] for key, choice in selected.items() if choice == "none"]
     if settings.block_approval_on_gaps and deferred_items:
@@ -1718,27 +1734,7 @@ def _decide_plan(
             continue
 
         if choice.startswith("online:"):
-            store = choice.split(":", 1)[1]
-
-            marketplace = next(
-                (
-                    item
-                    for item in opts[key].get("online_all", [])
-                    if item.get("store") == store
-                ),
-                None,
-            )
-
-            if marketplace is None:
-                raise ProcurementError(
-                    f"{line.name}: marketplace {store} "
-                    "is no longer available"
-                )
-
-            online_wins.append(
-                (line, marketplace)
-            )
-
+            online_wins.append((line, selected_listings[key]))
             continue
 
         vendor_id = int(choice)

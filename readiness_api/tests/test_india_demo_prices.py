@@ -150,3 +150,85 @@ def test_mixed_currency_order_totals_stay_separate(client, old_plan, india_searc
         result = order_document(db, pr.property)
         assert result["total"] is None
         assert result["totals_by_currency"] == {"CAD": 193, "INR": 1000}
+
+
+def test_reviewed_buy_from_listings_are_preserved_after_later_search(client, old_plan, india_search, monkeypatch):
+    old, property_id = old_plan
+    draft = client.post(f"/purchase-requests/{old}/recompare-india").json()
+    endpoint = f"/purchase-requests/{draft['id']}"
+    plan = client.get(endpoint + "/plan").json()
+    offers = {o["name"]: o for o in plan["offers"]}
+    payload = {
+        "choices": {o["key"]: "online:Amazon" for o in offers.values()},
+        "marketplace_urls": {o["key"]: o["online"]["url"] for o in offers.values()},
+        "marketplace_tokens": {o["key"]: o["online"]["selection_token"] for o in offers.values()},
+    }
+    assert plan["marketplace_review_version"] == 1
+
+    def refreshed(*args, **kwargs):
+        india_search.calls += 1
+        return {"items": [
+            {"name": "Kettle", "store": "Amazon", "price": 1999,
+             "url": "https://www.amazon.in/dp/B000000099", "title": "Different kettle"},
+            {"name": "Door Mat", "store": "Flipkart", "price": 400,
+             "url": "https://www.flipkart.com/mat/p/987", "title": "Different mat"},
+        ]}
+    monkeypatch.setattr(india_search, "search_json", refreshed)
+    latest = client.post(endpoint + "/online-prices")
+    assert latest.status_code == 200, latest.text
+    assert {o["name"]: o["online"]["store"] for o in latest.json()["offers"]} == {"Kettle": "Amazon", "Door Mat": "Flipkart"}
+
+    # The latest search must never become a silent substitute. The reviewed
+    # proof is also bound to precisely the store, URL, item and quantity.
+    key = offers["Door Mat"]["key"]
+    bad = dict(payload)
+    response = client.post(endpoint + "/decide", json={**bad,
+        "marketplace_urls": {**payload["marketplace_urls"], key: "https://www.amazon.in/dp/B000000999"}})
+    assert response.status_code == 409 and "reviewed listing" in response.text
+    response = client.post(endpoint + "/decide", json={**bad,
+        "choices": {**payload["choices"], key: "online:Flipkart"}})
+    assert response.status_code == 409
+    response = client.post(endpoint + "/decide", json={**bad,
+        "marketplace_tokens": {**payload["marketplace_tokens"], key: "tampered"}})
+    assert response.status_code == 409
+    response = client.post(endpoint + "/decide", json={**bad,
+        "choices": {offers["Kettle"]["key"]: "online:Amazon"}})
+    assert response.status_code == 409
+    assert client.get(endpoint).json()["status"] == "pending_approval"
+
+    response = client.post(endpoint + "/decide", json=payload)
+    assert response.status_code == 200, response.text
+    approved = next(p for p in client.get("/purchase-requests", params={"status": "approved", "property_id": property_id}).json() if p["buy_online"])
+    assert approved["quoted_total"] == 1699
+    assert {l["name"]: (l["buy_store"], l["buy_url"], l["qty"], l["unit_price_quoted"], l["note"]) for l in approved["lines"]} == {
+        "Kettle": ("Amazon", "https://www.amazon.in/dp/B000000011", 1, 999, "Kettle 1.7L"),
+        "Door Mat": ("Amazon", "https://www.amazon.in/dp/B000000012", 2, 350, "Coir Mat"),
+    }
+    cart = client.post(f"/purchase-requests/{approved['id']}/amazon/local-cart-plan", json={"items": [
+        {"item_name": l["name"], "asin": l["buy_url"].split("/")[-1], "product_url": l["buy_url"], "quantity": int(l["qty"])}
+        for l in approved["lines"]
+    ]})
+    assert cart.status_code == 200, cart.text
+    assert [(i["asin"], i["quantity"]) for i in cart.json()["items"]] == [("B000000011", 1), ("B000000012", 2)]
+    assert india_search.calls == 2
+    assert client.post(endpoint + "/decide", json=payload).status_code == 409
+
+
+def test_reviewed_offer_expires_and_cannot_be_reused_for_a_different_item(client, old_plan, india_search, monkeypatch):
+    from datetime import timedelta
+    old, _ = old_plan
+    draft = client.post(f"/purchase-requests/{old}/recompare-india").json()
+    endpoint = f"/purchase-requests/{draft['id']}"
+    plan = client.get(endpoint + "/plan").json()
+    a, b = plan["offers"]
+    payload = {
+        "choices": {o["key"]: "online:Amazon" for o in (a, b)},
+        "marketplace_urls": {o["key"]: o["online"]["url"] for o in (a, b)},
+        "marketplace_tokens": {a["key"]: b["online"]["selection_token"], b["key"]: a["online"]["selection_token"]},
+    }
+    assert client.post(endpoint + "/decide", json=payload).status_code == 409
+    monkeypatch.setattr(compare, "OFFER_REVIEW_TTL", timedelta(seconds=-1))
+    expired = client.get(endpoint + "/plan").json()["offers"]
+    payload["marketplace_tokens"] = {o["key"]: o["online"]["selection_token"] for o in expired}
+    assert client.post(endpoint + "/decide", json=payload).status_code == 409
+    assert client.get(endpoint).json()["status"] == "pending_approval"

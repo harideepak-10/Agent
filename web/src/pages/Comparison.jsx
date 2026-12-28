@@ -2,6 +2,7 @@
 import { get, post } from "../api";
 import { approvedAmazonProduct, approvedAmazonReview, cartSelection, isAmazonStore, missingMarketplaces } from "../amazonReview";
 import { STAFF, useAuth } from "../auth";
+import { decisionPayload, marketplaceChoices, selectedMarketplace } from "../purchaseSelection";
 import Icon from "../icons";
 import { useEffect, useRef, useState } from "react";
 import { Field, Loading, Modal, money, qty, useLoad, useModal, useToast } from "../ui";
@@ -442,29 +443,12 @@ function Decide({ plan, first, onDone, reload }) {
       )
   );
 
-  // Build a unique list of marketplace choices for each product.
-  const marketplacesOf = (o) => {
-    const all = o.online_all?.length
-      ? o.online_all
-      : o.online
-        ? [o.online]
-        : [];
-
-    const seen = new Set();
-
-    return all.filter((x) => {
-      const store = String(x.store || "").trim();
-      if (!store || seen.has(store.toLowerCase())) return false;
-      seen.add(store.toLowerCase());
-      return true;
-    });
-  };
+  const requireReviewToken = plan.marketplace_review_version === 1;
+  const marketplacesOf = (o) => marketplaceChoices(o, requireReviewToken);
 
   const pickOf = (o) => {
     if (choice[o.key] !== undefined) {
-      const picked = choice[o.key];
-      if (picked.startsWith("online:") && !marketplacesOf(o).some(x => `online:${x.store}` === picked)) return "none";
-      return picked;
+      return choice[o.key];
     }
 
     if (o.recommended === "online") {
@@ -480,9 +464,7 @@ function Decide({ plan, first, onDone, reload }) {
     if (selected === "none") return null;
 
     if (selected.startsWith("online:")) {
-      const store = selected.slice("online:".length);
-      const marketplace = marketplacesOf(o).find((x) => x.store === store);
-      return marketplace?.price ?? o.estimate;
+      return selectedMarketplace(o, selected, requireReviewToken)?.price ?? null;
     }
 
     const offer = o.offers.find(
@@ -514,7 +496,14 @@ function Decide({ plan, first, onDone, reload }) {
     .map((v) => v.vendor);
 
   const amazonCount = plan.offers.filter((o) => isAmazonStore(pickOf(o))).length;
-  const confirm = () =>
+  const confirm = () => {
+    let payload;
+    try {
+      payload = decisionPayload(plan.offers, pickOf, requireReviewToken);
+    } catch (error) {
+      toast(error.message, "error");
+      return;
+    }
     open((close) => (
       <Modal
         title="Confirm who supplies what?"
@@ -528,12 +517,7 @@ function Decide({ plan, first, onDone, reload }) {
           (amazonCount ? " Next, review the approved Amazon listings and prepare the cart in Chrome. Nothing is added to Amazon yet." : "")
         }
         onSubmit={async () => {
-          await post(`/purchase-requests/${first.id}/decide`, {
-            choices: Object.fromEntries(plan.offers.map((o) => [o.key, pickOf(o)])),
-            marketplace_urls: Object.fromEntries(plan.offers.filter(o => pickOf(o).startsWith("online:")).map(o => [
-              o.key, marketplacesOf(o).find(x => `online:${x.store}` === pickOf(o))?.url,
-            ])),
-          });
+          await post(`/purchase-requests/${first.id}/decide`, payload);
           // Do not mutate a remote Amazon cart just because the plan was confirmed.
           // The admin reviews selected listings and explicitly chooses the cart method.
           toast(amazonCount ? "Selections confirmed. Review the approved Amazon products." : "Selections confirmed.");
@@ -544,13 +528,15 @@ function Decide({ plan, first, onDone, reload }) {
       >
         <div className="approve-lines">
           {plan.offers.map((o) => {
-            const selected = pickOf(o);
+            const selected = payload.choices[o.key];
             const price = priceOf(o, selected);
+            const listing = selectedMarketplace(o, selected, requireReviewToken);
 
             return (
               <div key={o.key}>
                 <span>
                   {o.name} × {qty(o.qty)}: <strong>{nameOf(selected)}</strong>
+                  {listing && <span className="muted" style={{display: "block"}}><a href={listing.url} target="_blank" rel="noopener noreferrer">{listing.title || "View selected product"}</a></span>}
                 </span>
                 <span>
                   {price != null ? money(price * o.qty, cur) : "—"}
@@ -565,6 +551,7 @@ function Decide({ plan, first, onDone, reload }) {
         </div>
       </Modal>
     ));
+  };
 
   const checkOnline = async (quiet = false) => {
     setCheckingPrices(true);
@@ -574,7 +561,7 @@ function Decide({ plan, first, onDone, reload }) {
       await post(`/purchase-requests/${first.id}/online-prices`);
       setOnlineChecked(true);
       if (!quiet) toast("Online prices updated");
-      reload();
+      await reload();
     } catch (e) {
       if (!quiet) toast(e.message, "error");
       else toast(`Online price check failed: ${e.message}`, "error");
@@ -629,6 +616,7 @@ function Decide({ plan, first, onDone, reload }) {
             {plan.offers.map((o) => {
               const selected = pickOf(o);
               const marketplaces = marketplacesOf(o);
+              const selectedListing = selectedMarketplace(o, selected, requireReviewToken);
               const missing = (onlineChecked || plan.online_checked_at)
                 ? missingMarketplaces(marketplaces, plan.marketplaces_checked || [], o.out_of_stock_at || [])
                 : [];
@@ -683,7 +671,7 @@ function Decide({ plan, first, onDone, reload }) {
 
                   <td className="num">
                     <OnlinePrices
-                      row={o}
+                      row={{ ...o, online_all: marketplaces, online: marketplaces[0] || null }}
                       checked={onlineChecked || plan.online_checked_at}
                       cur={cur}
                     />
@@ -726,10 +714,14 @@ function Decide({ plan, first, onDone, reload }) {
                     ) : (
                       nameOf(selected)
                     )}
+                    {selectedListing && <div style={{ marginTop: 5 }} className="muted">
+                      Selected product: <a href={selectedListing.url} target="_blank" rel="noopener noreferrer">{selectedListing.title || "View listing"}</a>
+                    </div>}
+                    {selected.startsWith("online:") && !selectedListing && <div className="error">Select an available listing before confirming.</div>}
                     {missing.length > 0 && <div className="muted" style={{ marginTop: 5 }}>
                       {missing.map(({store, outOfStock}) => `${store}: ${outOfStock ? "out of stock" : "no matching product found"}`).join(" · ")}. Choose another available store or vendor.
                     </div>}
-                    {isAmazonStore(selected) && !approvedAmazonProduct({ buy_url: marketplaces.find(x => `online:${x.store}` === selected)?.url }) &&
+                    {isAmazonStore(selected) && !approvedAmazonProduct({ buy_url: selectedListing?.url }) &&
                       <div className="muted" style={{ marginTop: 5 }}>Chrome supports direct Amazon.in listings only. This listing will need manual review; choose another marketplace for an automatic cart.</div>}
                   </td>
                 </tr>

@@ -55,11 +55,16 @@ def test_confirm_and_chrome_plan_use_same_comparison_listing(client, monkeypatch
     assert stale.status_code == 409 and "listing changed" in stale.text
     missing = client.post(endpoint, json={"choices": {**choices, iron["key"]: "online:Amazon"}})
     assert missing.status_code == 409 and "unavailable" in missing.text
-    result = client.post(endpoint, json={"choices": choices, "marketplace_urls": urls})
+    tokens = {kettle["key"]: kettle["online_all"][0]["selection_token"],
+              iron["key"]: iron["online_all"][0]["selection_token"]}
+    result = client.post(endpoint, json={"choices": choices, "marketplace_urls": urls, "marketplace_tokens": tokens})
     assert result.status_code == 200, result.text
     pr = next(p for p in client.get("/purchase-requests", params={"property_id": pid}).json() if p["buy_online"])
     line = next(l for l in pr["lines"] if l["buy_store"] == "Amazon")
     assert (line["buy_url"], line["note"], line["unit_price_quoted"]) == (IndiaSearch.url, "Exact kettle 1.7L", 1200)
+    other = next(l for l in pr["lines"] if l["name"] == "Iron")
+    assert other["buy_store"] == "Flipkart"
+    assert other["buy_url"] == iron["online_all"][0]["url"]
     assert not client.get(f"/purchase-requests/{pr['id']}/plan").json()["deciding"]
     cart = client.post(f"/purchase-requests/{pr['id']}/amazon/local-cart-plan", json={"items": [{
         "item_name": line["name"], "asin": "B000000001", "product_url": IndiaSearch.url,
@@ -68,4 +73,5 @@ def test_confirm_and_chrome_plan_use_same_comparison_listing(client, monkeypatch
     assert cart.status_code == 200, cart.text
     assert cart.json()["items"][0]["asin"] == "B000000001"
     assert cart.json()["items"][0]["quantity"] == line["qty"]
+    assert len(cart.json()["items"]) == 1
     assert IndiaSearch.calls == 1

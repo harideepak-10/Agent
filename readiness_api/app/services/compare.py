@@ -9,6 +9,7 @@ price_high, no_online_price, out_of_stock.
 """
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import math
@@ -16,6 +17,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
+import jwt
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -23,7 +25,7 @@ from ..config import settings
 from ..llm import AnthropicClient, get_llm
 from ..marketplaces import COUNTRIES, STORE_LABELS, Country, country_code, profile, store_label
 from ..models import Channel, OnlinePrice, PRStatus, PurchaseRequest
-from .procurement import CLOSED, ProcurementError, group_members, line_key
+from .procurement import CLOSED, ProcurementError, group_members, line_key, lock_group_members
 from .online_purchase import online_row_summary
 
 log = logging.getLogger(__name__)
@@ -65,7 +67,7 @@ def _gid(pr: PurchaseRequest) -> str:
 def _best_online(db: Session, group_id: str) -> dict[str, OnlinePrice]:
     best: dict[str, OnlinePrice] = {}
     for op in db.scalars(
-        select(OnlinePrice).where(OnlinePrice.group_id == group_id)
+        select(OnlinePrice).where(OnlinePrice.group_id == group_id).order_by(OnlinePrice.price, OnlinePrice.id)
     ):
         cur = best.get(op.item_name.lower())
         if cur is None or op.price < cur.price:
@@ -154,7 +156,7 @@ def _all_online(db: Session, group_id: str) -> dict[str, list[dict]]:
     for op in db.scalars(
         select(OnlinePrice)
         .where(OnlinePrice.group_id == group_id)
-        .order_by(OnlinePrice.price)
+        .order_by(OnlinePrice.price, OnlinePrice.id)
     ):
         out.setdefault(op.item_name.lower(), []).append({
             "store": op.store,
@@ -292,6 +294,7 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
     country, sites = region(pr)
     currency = pr.currency or country.currency
     members = group_members(db, pr)
+    initial_states = {m.id: m.status for m in members}
 
     items = []
     seen = set()
@@ -344,6 +347,12 @@ def check_online(db: Session, pr: PurchaseRequest) -> dict:
 
     validated_items, oos = _validated_online_items(result, items, sites, india_demo=india_demo)
 
+    # Serialize replacement of a group's results, but never hold the database
+    # locks while waiting on an external search. If confirmation completed
+    # during that search, leave the approved request untouched.
+    members = lock_group_members(db, pr)
+    if {m.id: m.status for m in members} != initial_states:
+        raise ProcurementError("The buying plan changed while prices were being checked. Reload the plan.")
     # Only replace the last successful check after the new response has passed
     # structure, product-name, price and source-domain validation.
     db.execute(
@@ -452,7 +461,7 @@ def online_matches(db: Session, members: list[PurchaseRequest]) -> tuple[dict, s
     return matches, note
 
 
-def options(db: Session, members: list[PurchaseRequest]) -> dict[str, dict]:
+def options(db: Session, members: list[PurchaseRequest], *, online_by_name: dict | None = None) -> dict[str, dict]:
     """
     Expose available vendors and every online marketplace for each item.
 
@@ -463,8 +472,7 @@ def options(db: Session, members: list[PurchaseRequest]) -> dict[str, dict]:
         return {}
 
     group_id = _gid(members[0])
-    best = _best_online(db, group_id)
-    every = _all_online(db, group_id)
+    every = online_by_name if online_by_name is not None else _all_online(db, group_id)
 
     out: dict[str, dict] = {}
 
@@ -520,19 +528,10 @@ def options(db: Session, members: list[PurchaseRequest]) -> dict[str, dict]:
             })
 
     for option in out.values():
-        op = best.get(option["name"].lower())
-
-        if op:
-            option["online"] = {
-                "store": op.store,
-                "title": op.title,
-                "price": op.price,
-                "url": op.url,
-            }
-
-        option["online_all"] = every.get(
-            option["name"].lower(), []
-        )
+        listings = every.get(option["name"].lower(), [])
+        op = listings[0] if listings else None
+        option["online"] = dict(op) if op else None
+        option["online_all"] = listings
 
         candidates = [
             (price, 0, str(vendor_id))
@@ -540,7 +539,7 @@ def options(db: Session, members: list[PurchaseRequest]) -> dict[str, dict]:
         ]
 
         if op:
-            candidates.append((op.price, 1, "online"))
+            candidates.append((op["price"], 1, "online"))
 
         candidates.sort()
 
@@ -560,6 +559,59 @@ def options(db: Session, members: list[PurchaseRequest]) -> dict[str, dict]:
         )
 
     return out
+
+
+# A comparison is a reviewed price estimate, not a live price guarantee.
+# Bind the displayed product to its plan/item/quantity for the duration of
+# review; concurrent searches cannot swap the product or overwrite its price.
+OFFER_REVIEW_TTL = timedelta(minutes=30)
+
+
+def _offer_key() -> bytes:
+    # Separate signing purpose from login/session JWTs.
+    return hmac.digest(settings.jwt_secret.encode(), b"readiness-marketplace-offer-v1", "sha256")
+
+
+def _offer_context(pr: PurchaseRequest, option: dict) -> dict:
+    return {"group": _gid(pr), "property": pr.property_id, "currency": pr.currency,
+            "key": option["key"], "name": option["name"], "qty": option["qty"],
+            "unit": option["unit"]}
+
+
+def signed_marketplace_offer(pr: PurchaseRequest, option: dict, listing: dict) -> dict:
+    """Attach an expiring proof of the exact displayed comparison."""
+    result = dict(listing)
+    _, sites = region(pr)
+    if not (_allowed_shop_url(listing.get("url"), sites) and _positive_price(listing.get("price"))):
+        return result
+    now = datetime.now(timezone.utc)
+    offer = {key: listing.get(key) for key in ("store", "title", "url", "price")}
+    result["selection_token"] = jwt.encode({
+        "purpose": "marketplace-offer-v1", "context": _offer_context(pr, option),
+        "offer": offer, "iat": now, "exp": now + OFFER_REVIEW_TTL,
+    }, _offer_key(), algorithm="HS256")
+    return result
+
+
+def reviewed_marketplace_offer(pr: PurchaseRequest, option: dict, store: str, url: str | None, token: str | None) -> dict:
+    """Validate server-issued comparison proof; never accept a client-supplied price."""
+    error = f"{option['name']}: the reviewed listing is invalid or expired. Reload the buying plan and review the product before confirming."
+    if not token or len(token) > 8192:
+        raise ProcurementError(error)
+    try:
+        claims = jwt.decode(token, _offer_key(), algorithms=["HS256"],
+                            options={"require": ["iat", "exp", "purpose", "context", "offer"]})
+        offer = claims["offer"]
+        _, sites = region(pr)
+        if (claims["purpose"] != "marketplace-offer-v1"
+            or claims["context"] != _offer_context(pr, option)
+            or offer["store"] != store or offer["url"] != url
+            or not _allowed_shop_url(offer["url"], sites)
+            or _positive_price(offer["price"]) is None):
+            raise ProcurementError(error)
+        return offer
+    except (jwt.PyJWTError, KeyError, TypeError, ValueError) as exc:
+        raise ProcurementError(error) from exc
 
 
 def price_flag(typical: float, found: float | None) -> str | None:
@@ -776,7 +828,7 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
     decide_rows = []
 
     if deciding:
-        for option in options(db, members).values():
+        for option in options(db, members, online_by_name=every).values():
             option = dict(option)
 
             if option["online"]:
@@ -786,9 +838,12 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
                     if key != "op"
                 }
 
-            option["online_all"] = every.get(
-                option["name"].lower(), []
-            )
+            option["online_all"] = [
+                signed_marketplace_offer(pr, option, listing)
+                for listing in option["online_all"]
+            ]
+            if option["online_all"]:
+                option["online"] = option["online_all"][0]
 
             option["out_of_stock_at"] = oos_names.get(option["name"].lower(), [])
 
@@ -822,6 +877,7 @@ def plan(db: Session, pr: PurchaseRequest) -> dict:
     )
 
     return {
+        "marketplace_review_version": 1,
         "mode": "best_price" if best_price else "first_accept",
         "deciding": deciding,
         "reply_by": reply_by.isoformat() if reply_by else None,
