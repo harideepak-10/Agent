@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+import time
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -131,6 +132,14 @@ def _strict_cart_selection(pr: PurchaseRequest, items: list[dict]) -> list[dict]
         selected.append({"item_name": matching[0].name, "asin": asin,
                          "product_url": f"https://www.amazon.in/dp/{asin}", "quantity": int(approved_qty)})
     return selected
+
+
+@router.post("/purchase-requests/{request_id}/amazon/local-cart-plan", dependencies=[Depends(staff)])
+def local_amazon_cart_plan(body: CartIn, response: Response, pr: PurchaseRequest = Depends(get_pr)):
+    """Return only a short-lived, approved shopping list. No Amazon or Browserless call."""
+    selected = _strict_cart_selection(pr, [item.model_dump() for item in body.items])
+    response.headers["Cache-Control"] = "no-store"
+    return {"version": 1, "request_id": pr.id, "expires_at": int(time.time()) + 600, "items": selected}
 
 
 def _can_recover_amazon(user: User) -> bool:
