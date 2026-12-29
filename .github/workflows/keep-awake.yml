@@ -1,13 +1,15 @@
 # Wakes the API on Render's free plan if it has fallen asleep (after a restart, or if a self-ping was missed).
 # The API also pings itself every KEEP_AWAKE_MINUTES while it is running; this is the backup.
-# If Render gave the API a different address, set a repository variable API_URL
-# (GitHub → Settings → Secrets and variables → Actions → Variables).
+# Target the Render API deployed from demo-old-ui. If that service is replaced, update API_URL below.
 name: Keep the API awake
 
 on:
   schedule:
     - cron: "*/14 * * * *"     # GitHub may run this a few minutes late; that's fine
   workflow_dispatch: {}
+  push:
+    branches: [demo-old-ui]
+    paths: ['.github/workflows/keep-awake.yml']
 
 permissions: {}
 
@@ -18,5 +20,5 @@ jobs:
     steps:
       - name: Call /health
         env:
-          API_URL: ${{ vars.API_URL || 'https://property-readiness-api.onrender.com' }}
+          API_URL: https://demo-agent-frre.onrender.com
         run: curl -fsS --retry 3 --retry-delay 20 --max-time 90 "$API_URL/health"

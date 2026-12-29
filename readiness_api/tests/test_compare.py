@@ -11,7 +11,7 @@ class FakeClaude(AnthropicClient):
     def __init__(self):
         pass
 
-    def search_json(self, system, user, domains, max_uses=10):
+    def search_json(self, system, user, domains, max_uses=10, location_country=None):
         FakeClaude.calls += 1
         assert "amazon.ca" in domains
         return {"items": [
@@ -217,7 +217,7 @@ def test_no_vendor_without_online_matches_does_not_create_buy_online_order(clien
         def __init__(self):
             pass
 
-        def search_json(self, system, user, domains, max_uses=10):
+        def search_json(self, system, user, domains, max_uses=10, location_country=None):
             return {"items": []}
 
     monkeypatch.setattr(cm, "get_llm", lambda: NoMatches())
@@ -230,6 +230,7 @@ def test_no_vendor_without_online_matches_does_not_create_buy_online_order(clien
     plan = client.get(f"/purchase-requests/{before[0]['id']}/plan").json()
     assert plan["deciding"] and plan["vendor_columns"] == []
     assert all(not offer["online_all"] for offer in plan["offers"])
+    assert plan["online_checked_at"] and "Amazon" in plan["marketplaces_checked"]
     assert set(findings(client, pid).values()) == {"requested"}
 
     again = client.post(f"/properties/{pid}/purchase-requests/auto").json()
@@ -354,7 +355,7 @@ def test_best_price_default_choice_and_nothing_cheap(client, sent):
 class BothStores(FakeClaude):
     """The same kettle on Amazon and Walmart (twice on Walmart: the cheaper listing is kept)."""
 
-    def search_json(self, system, user, domains, max_uses=10):
+    def search_json(self, system, user, domains, max_uses=10, location_country=None):
         assert "walmart.ca" in domains and "EVERY site" in system
         return {"items": [
             {"name": "Electric kettle (1.7 L)", "store": "Amazon.ca", "price": 28, "url": "https://www.amazon.ca/dp/X"},
@@ -378,7 +379,7 @@ def test_catalog_search_name_is_sent_to_the_online_check(client, sent, monkeypat
     seen = []
 
     class Spy(FakeClaude):
-        def search_json(self, system, user, domains, max_uses=10):
+        def search_json(self, system, user, domains, max_uses=10, location_country=None):
             seen.append(user)
             return {"items": []}
 

@@ -23,6 +23,7 @@ Reject: before approval.
 from __future__ import annotations
 
 import logging
+import math
 import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -33,7 +34,7 @@ from sqlalchemy.orm import Session
 
 from ..channels import ChannelError, send_email, send_whatsapp
 from ..config import settings
-from ..marketplaces import currency_for
+from ..marketplaces import country_code, currency_for
 from ..models import (
     ApprovalRecord,
     Channel,
@@ -48,6 +49,7 @@ from ..models import (
 )
 from ..stores import STATUS_MAP, StoreError, get_store
 from . import notify
+from .online_purchase import allocate_quantities, split_finding_status
 
 log = logging.getLogger(__name__)
 
@@ -465,6 +467,91 @@ def online_vendor(db: Session) -> Vendor:
     return vendor
 
 
+def _foreign_india_demo(prop: Property) -> bool:
+    return settings.purchasing_market_override == "IN" and (
+        country_code(prop.country, settings.market_country) != "IN" or currency_for_property(prop) != "INR"
+    )
+
+
+def _india_reference_draft(db: Session, prop: Property, lines: list[PurchaseLine], by: str,
+                           needed_by=None) -> PurchaseRequest:
+    """Create a fresh online-only India demo plan, with no copied foreign prices."""
+    request = PurchaseRequest(
+        number=_next_number(db), property=prop, vendor=online_vendor(db),
+        channel=Channel.online_store, status=PRStatus.pending_approval,
+        currency="INR", requested_by=by, needed_by=needed_by,
+        group_id=uuid.uuid4().hex, buy_online=False, pricing="best_price",
+        gap_report={"india_reference_prices": True}, estimate_total=0,
+    )
+    for line in lines:
+        request.lines.append(PurchaseLine(
+            finding=line.finding, name=line.name, qty=line.qty, unit=line.unit,
+            store_sku=line.store_sku, unit_price_estimate=0,
+        ))
+        if line.finding:
+            line.finding.status = FindingStatus.requested
+    db.add(request)
+    db.flush()
+    event(request, PRStatus.pending_approval.value, f"team:{by}",
+          "Fresh Indian marketplace prices required before confirmation.")
+    return request
+
+
+def recompare_india(db: Session, pr: PurchaseRequest, by: str) -> PurchaseRequest:
+    """Replace only a not-yet-purchased foreign comparison after successful repricing."""
+    from .compare import check_online
+
+    if settings.purchasing_market_override != "IN" or pr.currency == "INR":
+        raise ProcurementError("India repricing is only for older non-INR demo plans.")
+    db.refresh(pr, with_for_update=True)
+    active = [m for m in group_members(db, pr) if m.status not in CLOSED]
+    if pr.buy_online and pr.status == PRStatus.approved:
+        targets = [pr]
+    elif pr.status == PRStatus.pending_approval and active and all(
+        m.status == PRStatus.pending_approval and not m.buy_online and not m.sent_at for m in active
+    ):
+        targets = active
+    else:
+        raise ProcurementError("Only unpurchased approved online requests or unsent draft plans can be repriced.")
+    if any(m.currency == "INR" or m.external_order_id or m.shipments or m.tracking_id or m.tracking_number
+           for m in targets):
+        raise ProcurementError("A recorded order or shipment cannot be repriced.")
+    lines = {}
+    for member in targets:
+        for line in member.lines:
+            if line.available is not False:
+                key = line_key(line)
+                if key in lines and lines[key].qty != line.qty:
+                    raise ProcurementError("Draft quantities differ. Review the plan before repricing.")
+                lines.setdefault(key, line)
+    if not lines:
+        raise ProcurementError("No unpurchased products to reprice.")
+    if any(l.finding and l.finding.status not in (FindingStatus.requested, FindingStatus.open) for l in lines.values()):
+        raise ProcurementError("A product is already ordered or resolved. Review the existing request before repricing.")
+    target_ids = [m.id for m in targets]
+    # Do not split already partially fulfilled findings into another group.
+    finding_ids = {l.finding_id for l in lines.values() if l.finding_id is not None}
+    extra = db.scalar(select(PurchaseLine.id).join(PurchaseRequest).where(
+        PurchaseRequest.property_id == pr.property_id,
+        PurchaseRequest.id.notin_(target_ids),
+        PurchaseRequest.status.notin_(CLOSED),
+        PurchaseLine.finding_id.in_(finding_ids),
+        PurchaseLine.available.is_not(False),
+    ).limit(1)) if finding_ids else None
+    if extra is not None:
+        raise ProcurementError("Some items overlap another active or purchased request. Review those orders before repricing.")
+    draft = _india_reference_draft(db, pr.property, list(lines.values()), by, pr.needed_by)
+    # If the search fails, the transaction rolls back and the old plan is untouched.
+    check_online(db, draft)
+    for member in targets:
+        member.status = PRStatus.cancelled
+        reason = f"Replaced by {draft.number} for fresh India pricing; no purchase recorded."
+        record(member, "india_reprice", "cancelled", by, reason=reason)
+        event(member, PRStatus.cancelled.value, f"team:{by}", reason)
+    _check_gaps(db, [draft])
+    return draft
+
+
 def create_group(
     db: Session,
     prop: Property,
@@ -486,6 +573,15 @@ def create_group(
         raise ProcurementError(
             f"Findings {bad} are not open findings of this property"
         )
+
+    if _foreign_india_demo(prop):
+        # A foreign catalog/vendor price has no exchange-rate provenance. Use
+        # fresh India online prices only, without altering the catalog or address.
+        lines = [PurchaseLine(finding=f, name=f.name, qty=f.shortfall_qty,
+                    unit=f.catalog_item.unit if f.catalog_item else "pcs",
+                    store_sku=f.catalog_item.store_sku if f.catalog_item else None,
+                    unit_price_estimate=0) for f in findings]
+        return [_india_reference_draft(db, prop, lines, requested_by)]
 
     group_id = uuid.uuid4().hex
 
@@ -560,6 +656,14 @@ def group_members(
     )
 
 
+def lock_group_members(db: Session, pr: PurchaseRequest) -> list[PurchaseRequest]:
+    """Serialize confirmation and comparison writes across all sibling requests."""
+    db.flush()
+    where = PurchaseRequest.group_id == pr.group_id if pr.group_id else PurchaseRequest.id == pr.id
+    return list(db.scalars(select(PurchaseRequest).where(where).order_by(PurchaseRequest.id)
+                           .with_for_update().execution_options(populate_existing=True)))
+
+
 CLOSED = (PRStatus.cancelled, PRStatus.rejected)
 
 
@@ -595,6 +699,9 @@ def _draft_requests(
 
     if not open_findings:
         return [], []
+
+    if _foreign_india_demo(prop):
+        return create_group(db, prop, [], open_findings, requested_by), []
 
     no_price = [
         finding
@@ -1409,6 +1516,8 @@ def decide(
     by: str,
     choices: Optional[dict] = None,
     role: Optional[str] = None,
+    marketplace_urls: Optional[dict[str, str]] = None,
+    marketplace_tokens: Optional[dict[str, str]] = None,
 ) -> PurchaseRequest:
     result = _decide_plan(
         db,
@@ -1416,6 +1525,8 @@ def decide(
         by,
         choices,
         role,
+        marketplace_urls,
+        marketplace_tokens,
     )
 
     automate(result, "confirmed")
@@ -1429,6 +1540,8 @@ def _decide_plan(
     by: str,
     choices: Optional[dict] = None,
     role: Optional[str] = None,
+    marketplace_urls: Optional[dict[str, str]] = None,
+    marketplace_tokens: Optional[dict[str, str]] = None,
 ) -> PurchaseRequest:
     """
     Directly select a vendor or online marketplace for each item.
@@ -1442,9 +1555,11 @@ def _decide_plan(
 
     Vendor selections use the accepted/catalog price; online selections use the selected marketplace price.
     """
-    from .compare import options
+    from .compare import options, reviewed_marketplace_offer
 
-    members = group_members(db, pr)
+    # Serialize confirmation for a whole plan, including repeated clicks on
+    # different sibling requests. Re-read after acquiring the database locks.
+    members = lock_group_members(db, pr)
 
     vendor_members = [
         member
@@ -1475,6 +1590,20 @@ def _decide_plan(
             "This buying plan has already been decided"
         )
 
+    # Validate the full plan against the property's checklist before any
+    # supplier requests are confirmed or an online request is created.
+    try:
+        from .order_doc import blocking_reason, check_plan
+        blocked = blocking_reason(check_plan(db, pr))
+    except Exception as exc:
+        log.exception("gap check failed for buying plan %s", pr.number)
+        raise ProcurementError(
+            "The buying plan could not be checked against the property checklist. "
+            "No supplier or marketplace selection was confirmed; please retry."
+        ) from exc
+    if blocked:
+        raise ProcurementError(blocked)
+
     total = max(
         [member.estimate_total or 0 for member in vendor_members]
         + [pr.estimate_total or 0]
@@ -1490,40 +1619,82 @@ def _decide_plan(
     }
 
     selected: dict[str, str] = {}
+    selected_listings: dict[str, dict] = {}
 
-    # Validate all selections before modifying requests.
+    if marketplace_tokens is not None and set(choices) != set(opts):
+        raise ProcurementError("The buying plan's items changed. Reload the plan and review every item before confirming.")
+
+    # Validate and resolve every selection once, then use that exact object for
+    # the amount, approved line and cart. Never pick a replacement by store.
     for key, option in opts.items():
-        choice = choices.get(
-            key,
-            option.get("recommended") or "none",
-        )
-
-        vendor_ids = {
-            str(vendor_id)
-            for vendor_id in option.get("vendors", {})
-        }
-
+        choice = choices.get(key, option.get("recommended") or "none")
+        vendor_ids = {str(vendor_id) for vendor_id in option.get("vendors", {})}
         online_options = option.get("online_all") or []
+        if choice == "online":
+            if marketplace_tokens is not None:
+                raise ProcurementError(f"{option['name']}: choose a specific marketplace listing.")
+            if online_options:
+                choice = f"online:{online_options[0].get('store')}"
 
-        valid_online = {
-            f"online:{item.get('store')}"
-            for item in online_options
-            if item.get("store")
-        }
+        if choice.startswith("online:"):
+            store = choice.split(":", 1)[1]
+            supplied_url = (marketplace_urls or {}).get(key)
+            if marketplace_tokens is not None:
+                listing = reviewed_marketplace_offer(pr, option, store, supplied_url, marketplace_tokens.get(key))
+            else:
+                # Legacy clients may send a URL without a token. Accept only
+                # that exact stored listing, not the first result from a store.
+                candidates = [item for item in online_options if item.get("store") == store]
+                if not candidates:
+                    raise ProcurementError(f"{option['name']}: the selected vendor or marketplace is unavailable. Choose another supplier or marketplace.")
+                listing = next((item for item in candidates if marketplace_urls is None or item.get("url") == supplied_url), None)
+                if listing is None:
+                    raise ProcurementError(f"{option['name']}: the marketplace listing changed after your comparison. Refresh the buying plan and review the product before confirming.")
 
-        valid = {"none"} | vendor_ids | valid_online
-
-        # Support the previous generic online selection.
-        if choice == "online" and online_options:
-            choice = f"online:{online_options[0].get('store')}"
-
-        if choice not in valid:
+            url = listing.get("url") or ""
+            if settings.purchasing_market_override == "IN":
+                from .compare import _allowed_shop_url
+                from .amazon_discovery import _amazon_url
+                from ..marketplaces import profile
+                if pr.currency != "INR" or not _allowed_shop_url(url, list(profile("IN").sites)):
+                    raise ProcurementError("Search fresh India prices before confirming marketplace selections.")
+                if store.casefold() == "amazon" and not _amazon_url(url, "amazon.in")[0]:
+                    raise ProcurementError(f"{option['name']}: no direct Amazon.in product link. Search prices again or choose another store.")
+            selected_listings[key] = listing
+        elif choice not in {"none"} | vendor_ids:
             raise ProcurementError(
-                f"{option['name']}: the selected vendor "
-                "or marketplace is unavailable"
+                f"{option['name']}: the selected vendor or marketplace is unavailable. "
+                "Choose another supplier or marketplace."
             )
-
         selected[key] = choice
+
+    if marketplace_tokens is not None and set(marketplace_tokens) != set(selected_listings):
+        raise ProcurementError("Marketplace selections do not match the reviewed items. Reload the buying plan.")
+
+    if (pr.gap_report or {}).get("india_reference_prices"):
+        if not (pr.gap_report or {}).get("online_checked_at"):
+            raise ProcurementError("Check Indian marketplace prices before confirming selections.")
+
+    # Approval limits must cover the actual selected price, not just the
+    # original catalog estimate or a newer unrelated marketplace result.
+    selected_total = sum(
+        opts[key]["qty"] * (selected_listings[key]["price"] if key in selected_listings
+                             else opts[key]["vendors"].get(choice, 0))
+        for key, choice in selected.items() if choice != "none"
+    )
+    selected_total = round(selected_total, 2)
+    level = _admin_gate(pr, role, max(total, selected_total))
+    total = selected_total
+
+    deferred_items = [opts[key]["name"] for key, choice in selected.items() if choice == "none"]
+    if settings.block_approval_on_gaps and deferred_items:
+        names = ", ".join(deferred_items[:5])
+        more = len(deferred_items) - 5
+        raise ProcurementError(
+            f"{len(deferred_items)} checklist item(s) would remain without an order: {names}"
+            + (f" and {more} more" if more > 0 else "")
+            + ". Choose a supplier or marketplace, or mark the items not needed for this property."
+        )
 
     record(
         pr,
@@ -1563,27 +1734,7 @@ def _decide_plan(
             continue
 
         if choice.startswith("online:"):
-            store = choice.split(":", 1)[1]
-
-            marketplace = next(
-                (
-                    item
-                    for item in opts[key].get("online_all", [])
-                    if item.get("store") == store
-                ),
-                None,
-            )
-
-            if marketplace is None:
-                raise ProcurementError(
-                    f"{line.name}: marketplace {store} "
-                    "is no longer available"
-                )
-
-            online_wins.append(
-                (line, marketplace)
-            )
-
+            online_wins.append((line, selected_listings[key]))
             continue
 
         vendor_id = int(choice)
@@ -1717,6 +1868,11 @@ def _decide_plan(
             by,
         )
 
+    # Refresh the saved checklist report after applying the selections. The
+    # blocking decision was made before side effects above; this pass records
+    # any remaining gaps when the setting permits deferring items.
+    _check_gaps(db, [pr])
+
     return pr
 
 
@@ -1751,6 +1907,47 @@ def dispatch_request(pr: PurchaseRequest) -> None:
         send_to_vendor(pr)
 
 
+def _split_online_remainder(pr: PurchaseRequest, allocations, by: str) -> PurchaseRequest:
+    """Keep the original request/line IDs for the actual order, clone only unbought units."""
+    from sqlalchemy.orm import object_session
+
+    db = object_session(pr)
+    if db is None:
+        raise ProcurementError("Cannot record a partial order without a database session.")
+    if pr.shipments:
+        raise ProcurementError("This request already has shipment records; review it before splitting.")
+    pr.group_id = pr.group_id or f"pr-{pr.id}"
+    remainder = PurchaseRequest(
+        number=_next_number(db), property=pr.property, vendor=pr.vendor,
+        channel=pr.channel, status=PRStatus.approved, currency=pr.currency,
+        requested_by=pr.requested_by, approved_by=pr.approved_by,
+        approved_at=pr.approved_at, needed_by=pr.needed_by, group_id=pr.group_id,
+        buy_online=True, pricing=pr.pricing, requires_admin=pr.requires_admin,
+        gap_report=pr.gap_report, notes=pr.notes,
+    )
+    for line, bought, pending in allocations:
+        if pending > 0:
+            remainder.lines.append(PurchaseLine(
+                finding_id=line.finding_id, name=line.name, qty=pending, unit=line.unit,
+                store_sku=line.store_sku, unit_price_estimate=line.unit_price_estimate,
+                unit_price_quoted=line.unit_price_quoted, available=line.available,
+                note=line.note, buy_url=line.buy_url, buy_store=line.buy_store, flags=line.flags,
+            ))
+        if bought > 0:
+            line.qty = bought
+        else:
+            pr.lines.remove(line)
+    for member in (pr, remainder):
+        member.estimate_total = round(sum(line.qty * line.unit_price_estimate for line in member.lines), 2)
+        member.quoted_total = round(sum(line.qty * (line.unit_price_quoted if line.unit_price_quoted is not None
+                                                    else line.unit_price_estimate) for line in member.lines), 2)
+    db.add(remainder)
+    db.flush()
+    event(remainder, "buy_online", f"team:{by}",
+          f"Remaining approved quantities from {pr.number}; still to be purchased.")
+    return remainder
+
+
 def mark_bought(
     pr: PurchaseRequest,
     by: str,
@@ -1758,42 +1955,54 @@ def mark_bought(
     total: Optional[float],
     note: Optional[str],
     tracking_number: Optional[str] = None,
+    line_quantities: Optional[dict[int, float]] = None,
 ) -> PurchaseRequest:
-    """Mark the online items as bought."""
+    """Record a real online order; leave unpurchased approved quantities pending."""
+    from sqlalchemy.orm import object_session
+
     if not pr.buy_online or pr.status != PRStatus.approved:
-        raise ProcurementError(
-            f"{pr.number} isn't waiting to be bought online"
-        )
-
+        raise ProcurementError(f"{pr.number} isn't waiting to be bought online")
+    if total is not None and (not math.isfinite(total) or total <= 0):
+        raise ProcurementError("Amount paid must be above 0")
+    order_id = (order_id or "").strip() or None
+    if order_id and len(order_id) > 100:
+        raise ProcurementError("Order number is too long.")
+    remainder = None
+    if line_quantities is not None:
+        if not order_id:
+            raise ProcurementError("Enter the order number from the completed marketplace checkout.")
+        try:
+            allocations = allocate_quantities(pr.lines, line_quantities)
+        except ValueError as exc:
+            raise ProcurementError(str(exc)) from exc
+        db = object_session(pr)
+        if db is not None and any(
+            member.buy_online and member.id != pr.id and member.status not in CLOSED
+            and member.external_order_id == order_id
+            for member in group_members(db, pr)
+        ):
+            raise ProcurementError("This order number is already recorded in this buying plan.")
+        if any(pending > 1e-9 for _, _, pending in allocations):
+            remainder = _split_online_remainder(pr, allocations, by)
     if total is not None:
-        if total <= 0:
-            raise ProcurementError(
-                "Amount paid must be above 0"
-            )
-
         pr.quoted_total = round(total, 2)
-
+    elif pr.quoted_total is None:
+        pr.quoted_total = round(sum(line.qty * (line.unit_price_quoted if line.unit_price_quoted is not None
+                                                else line.unit_price_estimate) for line in pr.lines), 2)
     pr.external_order_id = order_id or pr.external_order_id
-
     if tracking_number:
         pr.tracking_number = tracking_number.strip()
         pr.tracking_id = None
-
     pr.status = PRStatus.confirmed
     pr.sent_at = _now()
-
     _mark_findings(pr, FindingStatus.ordered)
-
     event(
-        pr,
-        PRStatus.confirmed.value,
-        f"team:{by}",
-        "Bought online"
-        + (f", order {order_id}" if order_id else "")
+        pr, PRStatus.confirmed.value, f"team:{by}",
+        "Bought online" + (f", order {order_id}" if order_id else "")
         + f", {pr.quoted_total:g} {pr.currency}"
+        + (f". Remaining approved items: {remainder.number}" if remainder else "")
         + (f". {note}" if note else ""),
     )
-
     return pr
 
 
@@ -2562,4 +2771,19 @@ def _mark_findings(
         if only_available and line.available is False:
             continue
 
+        # A partial online order shares a finding with its remaining approved
+        # request. Never mark the entire item delivered/installed prematurely.
+        if pr.buy_online and pr.group_id and line.finding_id:
+            from sqlalchemy.orm import object_session
+            db = object_session(pr)
+            if db is not None:
+                parts = [
+                    (member.status.value, other.qty)
+                    for member in group_members(db, pr) if member.buy_online
+                    for other in member.lines
+                    if other.finding_id == line.finding_id and other.available is not False
+                ]
+                if len(parts) > 1:
+                    line.finding.status = FindingStatus(split_finding_status(parts))
+                    continue
         line.finding.status = status

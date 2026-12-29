@@ -112,6 +112,14 @@ def online_prices(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(g
     return out
 
 
+@router.post("/purchase-requests/{request_id}/recompare-india", response_model=PurchaseRequestOut,
+             summary="Reprice an unpurchased foreign-currency plan in India, requiring new confirmation")
+def recompare_india(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
+                    user: User = Depends(staff)):
+    draft = _guard(procurement.recompare_india, db, pr, user.name)
+    return _done(db, draft)
+
+
 @router.get("/purchase-requests/{request_id}/gaps",
             summary="Check this plan against the checklist now: what's missing, doubled, or not on the list (nothing is saved)")
 def gaps(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db)):
@@ -143,7 +151,7 @@ def approvals(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_d
              summary="Best price: give each item to the cheapest supplier (or your choice) and close the other vendors")
 def decide(body: DecideIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
            user: User = Depends(staff)):
-    _guard(procurement.decide, db, pr, user.name, body.choices, user.role.value)
+    _guard(procurement.decide, db, pr, user.name, body.choices, user.role.value, marketplace_urls=body.marketplace_urls, marketplace_tokens=body.marketplace_tokens)
     return _done(db, pr)
 
 
@@ -159,7 +167,11 @@ def track(pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db), 
              summary="Online items: you bought them from the links (order number and amount paid are optional)")
 def bought(body: BoughtIn, pr: PurchaseRequest = Depends(get_pr), db: Session = Depends(get_db),
            user: User = Depends(staff)):
-    _guard(procurement.mark_bought, pr, user.name, body.order_id, body.amount_paid, body.note, body.tracking_number)
+    # Lock and reload the target request before recording an actual order.
+    # A repeated submission cannot confirm a request that has already been split.
+    db.refresh(pr, with_for_update=True)
+    _guard(procurement.mark_bought, pr, user.name, body.order_id, body.amount_paid, body.note, body.tracking_number,
+           line_quantities=body.line_quantities)
     return _done(db, pr)
 
 

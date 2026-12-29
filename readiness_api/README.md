@@ -237,3 +237,29 @@ alembic revision --autogenerate -m "add vendor rating"
 Read the new file in `alembic/versions/` first. Autogenerate can't tell a rename from a drop-and-add, and it
 doesn't add new values to an existing Postgres enum; write those steps by hand. The app applies new migrations
 when it starts, so a deploy is all it takes. `pytest` fails if the models and the migrations don't match.
+
+## Amazon.in product discovery (optional)
+
+Set `TAVILY_API_KEY` and `ANTHROPIC_API_KEY` in the API service environment. Amazon discovery uses Tavily Search to retrieve Amazon.in candidates and Claude Haiku (`AMAZON_HAIKU_MODEL`, default `claude-haiku-4-5`) to rank and structure those candidates. The app accepts only Amazon.in product URLs with an ASIN parsed from a `/dp/` or `/gp/product/` URL. A price is shown only when it can be parsed from the returned source snippet.
+
+After the complete buying plan is approved, staff can search Amazon products from the buying-plan screen and create a multi-item Amazon cart handoff. The handoff opens an Amazon.in cart URL in the staff member's browser. Amazon may reject or partially process the request; the app does not claim that items were added, and it does not automate checkout or payment. Staff must verify the cart, seller, price, availability, delivery address and quantity on Amazon, then use the existing purchase confirmation and tracking workflow after the purchase is actually completed.
+
+The cart URL flow is experimental until tested with real Amazon.in ASINs in a signed-in browser. Do not store Amazon passwords, OTPs, cookies, or payment details in the app.
+
+
+## Amazon India authenticated cart automation
+
+The approved purchase-plan flow can use a Browserless authenticated profile to open verified Amazon India product pages, set the requested quantity, click **Add to Cart**, and inspect the Amazon cart for each ASIN and quantity. It stops before checkout and payment. Amazon sign-in, MFA, CAPTCHA, or other verification challenges are not bypassed; the operation stops and asks an administrator to refresh/verify the session manually.
+
+Set these environment variables on the API server (local `.env` for development and the same variables in Render for production):
+
+```env
+BROWSERLESS_API_KEY=your_private_browserless_api_token
+BROWSERLESS_PROFILE=amazon-in
+BROWSERLESS_REGION=production-sfo.browserless.io
+BROWSERLESS_SESSION_TIMEOUT_MS=120000
+```
+
+The Browserless profile must already exist under the same API token. Keep the token in `.env` / the hosting provider's secret environment settings; never commit it or put it in `.env.example`. Install dependencies with `pip install -r requirements.txt`.
+
+When an approved buying plan is confirmed, only lines assigned to Amazon are searched and passed to the Browserless session. Non-Amazon marketplace lines are returned separately and are not sent to Amazon. A product is reported as verified only when its ASIN and requested quantity can be read in the visible cart. The admin must review the cart, seller, price, delivery details, and complete checkout manually. Cart preparation does not mark any purchase request as bought, delivered, or installed.

@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Property Readiness \u2013 Amazon Cart",
+  "version": "0.1.7",
+  "description": "Review an approved shopping list and prepare an Amazon.in cart in your own signed-in Chrome browser. Never checks out.",
+  "permissions": [
+    "storage",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://www.amazon.in/*",
+    "https://amazon.in/*"
+  ],
+  "background": {
+    "service_worker": "background.mjs",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://demo-agent-1-5p7v.onrender.com/*",
+        "https://agent-1-gdf0.onrender.com/*",
+        "https://property-readiness-web.onrender.com/*",
+        "http://localhost:5173/*",
+        "http://127.0.0.1:5173/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}

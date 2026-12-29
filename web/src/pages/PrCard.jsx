@@ -9,7 +9,7 @@ import { AdminNote, ApprovalHistory, FlagChips, Shipments } from "./PlanChecks";
 const TRACK = [["confirmed", "Confirmed"], ["dispatched", "Dispatched"], ["delivered", "Delivered"], ["installed", "Installed"]];
 const NEXT = { confirmed: ["dispatched"] };
 
-export default function PrCard({ pr, onChange, showProperty = false, inGroup = false }) {
+export default function PrCard({ pr, onChange, showProperty = false, inGroup = false, hideMarkBought = false }) {
   const { can } = useAuth();
   const toast = useToast();
   const [modal, open] = useModal();
@@ -279,7 +279,7 @@ export default function PrCard({ pr, onChange, showProperty = false, inGroup = f
       ? {
           approved: (
             <>
-              <B kind="primary" onClick={bought}>Mark bought</B>
+              {!hideMarkBought && <B kind="primary" onClick={bought}>Mark bought</B>}
               <B kind="danger" onClick={() => rejectOrCancel("cancel")}>Cancel</B>
             </>
           ),

@@ -21,15 +21,15 @@ const ruleText = (i) =>
       : `${qty(i.qty)} ${words(i.qty_rule)}`;
 
 const duplicateLabel = (status) => ({
-  new: "New product",
-  already_exists: "Already exists",
-  possible_duplicate: "Possible duplicate",
+  new: "New product — will create",
+  already_exists: "Existing product — will update",
+  possible_duplicate: "Possible duplicate — review before selecting",
   duplicate_in_upload: "Repeated in attachment",
 }[status] || "Needs review");
 
 const initialSelection = (product) =>
-  product.confidence >= 0.7 &&
-  (!product.duplicate_status || product.duplicate_status === "new");
+  product.duplicate_status === "already_exists" ||
+  (product.confidence >= 0.7 && (!product.duplicate_status || product.duplicate_status === "new"));
 
 export default function Catalog() {
   const toast = useToast();
@@ -39,9 +39,9 @@ export default function Catalog() {
   const [q, setQ] = useState("");
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [attachment, setAttachment] = useState(null);
+  const [attachments, setAttachments] = useState([]);
   const [products, setProducts] = useState([]);
-  const [attachmentName, setAttachmentName] = useState("");
+  const [attachmentNames, setAttachmentNames] = useState([]);
 
   const groups = useMemo(() => {
     const t = q.trim().toLowerCase();
@@ -71,44 +71,44 @@ export default function Catalog() {
     );
   };
 
-  const extractAttachment = async (file) => {
-    if (!file) return;
-
-    const allowed = /\.(csv|xlsx|docx|pdf|jpg|jpeg|png)$/i;
-
-    if (!allowed.test(file.name)) {
-      toast("Upload CSV, XLSX, DOCX, PDF, JPG or PNG.", "error");
+  const extractAttachments = async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    if (files.length > 10) {
+      toast("Upload no more than 10 files at once.", "error");
       return;
     }
-
-    if (file.size > 15 * 1024 * 1024) {
-      toast("Maximum attachment size is 15 MB.", "error");
+    const allowed = /\.(csv|xlsx|docx|pdf|jpg|jpeg|png)$/i;
+    const invalid = files.find((file) => !allowed.test(file.name));
+    if (invalid) {
+      toast(`Unsupported file: ${invalid.name}. Upload CSV, XLSX, DOCX, PDF, JPG or PNG.`, "error");
+      return;
+    }
+    const tooLarge = files.find((file) => file.size > 15 * 1024 * 1024);
+    if (tooLarge) {
+      toast(`${tooLarge.name} exceeds the 15 MB per-file limit.`, "error");
+      return;
+    }
+    if (files.reduce((sum, file) => sum + file.size, 0) > 50 * 1024 * 1024) {
+      toast("Combined upload size cannot exceed 50 MB.", "error");
       return;
     }
 
     setUploading(true);
-    setAttachment(null);
+    setAttachments([]);
+    setAttachmentNames([]);
     setProducts([]);
-
     try {
       const body = new FormData();
-      body.append("file", file);
-
+      files.forEach((file) => body.append("files", file));
       const result = await upload("/catalog/attachments/extract", body);
-
-      setAttachment(result.attachment_key);
-      setAttachmentName(result.filename || file.name);
-
-      setProducts(
-        (result.products || []).map((product) => ({
-          ...product,
-          selected: initialSelection(product),
-        }))
-      );
-
-      toast(
-        `Extracted ${result.total_products || 0} product(s). Review them before saving.`
-      );
+      setAttachments(result.attachment_keys || [result.attachment_key]);
+      setAttachmentNames(result.filenames || files.map((file) => file.name));
+      setProducts((result.products || []).map((product) => ({
+        ...product,
+        selected: initialSelection(product),
+      })));
+      toast(`Extracted ${result.total_products || 0} product(s) from ${result.total_files || files.length} file(s). Review before saving.`);
     } catch (err) {
       toast(err.message || "Attachment extraction failed.", "error");
     } finally {
@@ -117,7 +117,7 @@ export default function Catalog() {
   };
 
   const confirmProducts = async () => {
-    if (!attachment) {
+    if (!attachments.length) {
       toast("Upload an attachment first.", "error");
       return;
     }
@@ -132,10 +132,10 @@ export default function Catalog() {
     const invalid = selected.find(
       (p) =>
         !String(p.name || "").trim() ||
-        !Number.isFinite(Number(p.unit_price)) ||
-        Number(p.unit_price) <= 0 ||
-        !Number.isFinite(Number(p.quantity)) ||
-        Number(p.quantity) <= 0
+        !Number.isFinite(Number(p.unit_price ?? 0)) ||
+        Number(p.unit_price ?? 0) < 0 ||
+        !Number.isFinite(Number(p.quantity ?? 1)) ||
+        Number(p.quantity ?? 1) <= 0
     );
 
     if (invalid) {
@@ -150,7 +150,7 @@ export default function Catalog() {
 
     try {
       const result = await post("/catalog/attachments/confirm", {
-        attachment_key: attachment,
+        attachment_keys: attachments,
         products: selected.map((p) => ({
           ...p,
           selected: true,
@@ -158,11 +158,11 @@ export default function Catalog() {
       });
 
       toast(
-        `Saved ${result.saved_count} product(s). Skipped ${result.skipped_count} product(s).`
+        `Created ${result.created_count ?? result.saved_count} new, updated ${result.updated_count ?? 0}, skipped ${result.skipped_count} product(s).`
       );
 
-      setAttachment(null);
-      setAttachmentName("");
+      setAttachments([]);
+      setAttachmentNames([]);
       setProducts([]);
       reload();
     } catch (err) {
@@ -173,8 +173,8 @@ export default function Catalog() {
   };
 
   const clearReview = () => {
-    setAttachment(null);
-    setAttachmentName("");
+    setAttachments([]);
+    setAttachmentNames([]);
     setProducts([]);
   };
 
@@ -354,8 +354,10 @@ export default function Catalog() {
         <h2>Upload supplier catalog</h2>
 
         <p className="muted">
-          Upload a supplier price list or product document. The agent extracts
-          product details for review. Nothing is added to the catalog until you
+          Upload one or multiple supplier lists, setup checklists, or product
+          documents (including scanned PDFs). The agent reads them together,
+          merges duplicate items across files, and prepares one clean list for
+          review. Missing prices can be added later. Nothing is saved until you
           confirm.
         </p>
 
@@ -365,9 +367,9 @@ export default function Catalog() {
             type="file"
             accept=".csv,.xlsx,.docx,.pdf,.jpg,.jpeg,.png"
             disabled={uploading || saving}
+            multiple
             onChange={(e) => {
-              const file = e.target.files?.[0];
-              extractAttachment(file);
+              extractAttachments(e.target.files);
               e.target.value = "";
             }}
           />
@@ -377,14 +379,14 @@ export default function Catalog() {
           <p className="muted">Extracting product details. Please wait…</p>
         )}
 
-        {attachment && (
+        {attachments.length > 0 && (
           <p className="muted">
-            Original attachment stored: <strong>{attachmentName}</strong>
+            Original attachments stored: <strong>{attachmentNames.join(", ")}</strong>
           </p>
         )}
       </section>
 
-      {attachment && (
+      {attachments.length > 0 && (
         <section className="card" style={{ padding: 20, marginBottom: 20 }}>
           <div className="card-head">
             <div>
@@ -410,6 +412,7 @@ export default function Catalog() {
                 <tr>
                   <th>Select</th>
                   <th>Product</th>
+                  <th>Source file</th>
                   <th>Category</th>
                   <th>Quantity</th>
                   <th>Unit</th>
@@ -453,6 +456,8 @@ export default function Catalog() {
                       />
                     </td>
 
+                    <td><small className="muted">{p.source_filename || "—"}</small></td>
+
                     <td>
                       <input
                         value={p.category || ""}
@@ -468,7 +473,7 @@ export default function Catalog() {
                         type="number"
                         min="0.01"
                         step="0.01"
-                        value={p.quantity ?? ""}
+                        value={p.quantity ?? 1}
                         onChange={(e) =>
                           updateProduct(index, "quantity", e.target.value)
                         }
@@ -489,8 +494,9 @@ export default function Catalog() {
                     <td>
                       <input
                         type="number"
-                        min="0.01"
+                        min="0"
                         step="0.01"
+                        placeholder="Not provided"
                         value={p.unit_price ?? ""}
                         onChange={(e) =>
                           updateProduct(index, "unit_price", e.target.value)
@@ -555,8 +561,7 @@ export default function Catalog() {
           </div>
 
           <p className="muted">
-            Low-confidence products and detected duplicates are initially
-            unchecked. Review every selected row before saving.
+            New products are created. Exact matches already in the catalog are selected for update. Possible matches and repeated rows are left unchecked for review; repeated rows are not inserted twice.
           </p>
         </section>
       )}

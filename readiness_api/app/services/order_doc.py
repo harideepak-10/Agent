@@ -95,6 +95,7 @@ def _ordered_quantities_by_type(db: Session, prop: Property) -> dict[str, float]
     # Sum duplicate-type lines within each request, then take the largest
     # request total within a group. Vendor alternatives share the same group.
     request_totals: dict[tuple[str, int, str], float] = {}
+    online_ids = {pr.id for pr in requests if pr.buy_online}
     for pr in requests:
         group_key = pr.group_id or f"pr-{pr.id}"
         for line in pr.lines:
@@ -111,8 +112,15 @@ def _ordered_quantities_by_type(db: Session, prop: Property) -> dict[str, float]
 
     # (purchase group, item type) -> quantity covered by that group.
     group_totals: dict[tuple[str, str], float] = {}
-    for (group_key, _request_id, type_key), qty in request_totals.items():
+    online_totals: dict[tuple[str, str], float] = {}
+    for (group_key, request_id, type_key), qty in request_totals.items():
         key = (group_key, type_key)
+        if request_id in online_ids:
+            # Split online requests contain disjoint purchased/pending units.
+            online_totals[key] = online_totals.get(key, 0.0) + qty
+        else:
+            group_totals[key] = max(group_totals.get(key, 0.0), qty)
+    for key, qty in online_totals.items():
         group_totals[key] = max(group_totals.get(key, 0.0), qty)
 
     totals: dict[str, float] = {}
@@ -158,11 +166,18 @@ def order_document(db: Session, prop: Property) -> dict:
                 "store": item.store,
                 "estimate": item.unit_price_estimate,
             })
-    total = round(sum(x["total"] for x in lines), 2)
     code = region_code(prop)
-    currency = settings.currency if code == settings.market_country else currency_for(code, settings.market_country)
+    catalog_currency = settings.currency if code == settings.market_country else currency_for(code, settings.market_country)
+    totals = {}
+    for line in lines:
+        totals[line["currency"]] = round(totals.get(line["currency"], 0) + line["total"], 2)
+    # Never add CAD and INR together when a property contains historical and
+    # India-demo orders. Catalog estimates still use the property's own market.
+    currency = next(iter(totals)) if len(totals) == 1 else catalog_currency
+    total = sum(totals.values()) if len(totals) <= 1 else None
     return {"property": {"id": prop.id, "code": prop.code, "name": prop.name}, "currency": currency, "country": code,
-            "total": total, "lines": lines, "not_ordered": missing, "decor_to_pick": decor}
+            "total": total, "totals_by_currency": totals, "catalog_currency": catalog_currency,
+            "lines": lines, "not_ordered": missing, "decor_to_pick": decor}
 
 
 def _has_findings(db: Session, prop: Property) -> bool:
@@ -185,7 +200,8 @@ def _csv(prop: Property, doc: dict) -> str:
         w.writerow([x["request"], x["status"], x["item"], f'{x["qty"]:g}', x["store"], x["unit_price"], x["total"],
                     x["currency"], x["link"] or ""])
     w.writerow([])
-    w.writerow(["", "", "Total", "", "", "", doc["total"], doc["currency"], ""])
+    for currency, total in (doc.get("totals_by_currency") or {doc["currency"]: doc["total"]}).items():
+        w.writerow(["", "", "Total", "", "", "", total, currency, ""])
     if doc["not_ordered"]:
         w.writerow([])
         w.writerow(["NOT ORDERED YET (on the checklist)"])
@@ -216,7 +232,9 @@ def _digest(doc: dict) -> str:
 
 
 def _summary(doc: dict) -> str:
-    text = f'{len(doc["lines"])} items ordered, {doc["total"]:,.2f} {doc["currency"]}'
+    totals = doc.get("totals_by_currency") or {doc["currency"]: doc["total"]}
+    amounts = " · ".join(f"{total:,.2f} {currency}" for currency, total in totals.items())
+    text = f'{len(doc["lines"])} items ordered, {amounts}' 
     if doc["not_ordered"]:
         text += f', {len(doc["not_ordered"])} still to order'
     return text
@@ -304,16 +322,19 @@ def carts(db: Session, prop: Property) -> list[dict]:
     code = region_code(prop)
     cart_url = amazon_cart_url(code, settings.market_country) or AMAZON_CART
     amazon_site = urlparse(cart_url).netloc.lower().removeprefix("www.")       # e.g. amazon.ca, amazon.co.uk
-    by_store: dict[str, list[dict]] = {}
+    by_store: dict[tuple[str, str], list[dict]] = {}
     for x in lines_for(db, prop):
         if x["status"] not in (PRStatus.pending_approval.value, PRStatus.approved.value):
             continue
-        by_store.setdefault(x["store"], []).append(x)
+        by_store.setdefault((x["store"], x["currency"]), []).append(x)
     out = []
-    for store, items in sorted(by_store.items()):
-        cart = {"store": store, "items": items, "total": round(sum(i["total"] for i in items), 2), "country": code,
+    for (store, currency), items in sorted(by_store.items()):
+        cart = {"store": store, "currency": currency, "items": items, "total": round(sum(i["total"] for i in items), 2), "country": code,
                 "cart_link": None, "note": "Add each item from its link, then check out yourself."}
-        if "amazon" in store.lower():
+        if "amazon" in store.lower() and currency == "INR" and settings.purchasing_market_override == "IN":
+            cart["country"] = "IN"
+            cart["note"] = "Open the approved buying plan in Purchases and prepare the Amazon.in cart in Chrome."
+        elif "amazon" in store.lower():
             parts, ok = [], True
             for i in items:
                 link = (i["link"] or "").strip()
@@ -374,14 +395,21 @@ def check_plan(db: Session, pr: PurchaseRequest, save: bool = True) -> dict:
 
     # each distinct item once (every vendor in a group is asked for the same items)
     items: dict[str, dict] = {}
+    online_quantities: dict[str, float] = {}
     for m in members:
         for l in m.lines:
             if l.available is False:
                 continue
             cat = l.finding.catalog_item if l.finding else None
             it = items.setdefault(l.name.lower(), {"name": l.name, "qty": 0.0, "cat": cat, "lines": []})
-            it["qty"] = max(it["qty"], l.qty)
+            if m.buy_online:
+                name_key = l.name.lower()
+                online_quantities[name_key] = online_quantities.get(name_key, 0.0) + l.qty
+            else:
+                it["qty"] = max(it["qty"], l.qty)
             it["lines"].append(l)
+    for name_key, online_qty in online_quantities.items():
+        items[name_key]["qty"] = max(items[name_key]["qty"], online_qty)
 
     duplicates: list[dict] = []
     flagged: set[str] = set()
@@ -399,6 +427,7 @@ def check_plan(db: Session, pr: PurchaseRequest, save: bool = True) -> dict:
     # 2. more ordered than the checklist needs, counting the property's other live orders from the last N days
     cutoff = datetime.now(timezone.utc) - timedelta(days=settings.duplicate_window_days)
     per_group: dict[tuple[str, str], float] = {}
+    online_per_group: dict[tuple[str, str], float] = {}
     who: dict[str, str] = {}
     others = db.scalars(select(PurchaseRequest).where(PurchaseRequest.property_id == prop.id,
                                                       PurchaseRequest.status.in_(LIVE),
@@ -413,8 +442,13 @@ def check_plan(db: Session, pr: PurchaseRequest, save: bool = True) -> dict:
                 continue
             cat = l.finding.catalog_item if l.finding else None
             k = (og, _type_key(l, cat))
-            per_group[k] = max(per_group.get(k, 0.0), l.qty)       # a group's vendors all hold the same items
+            if o.buy_online:
+                online_per_group[k] = online_per_group.get(k, 0.0) + l.qty
+            else:
+                per_group[k] = max(per_group.get(k, 0.0), l.qty)  # vendor alternatives
             who[k[1]] = o.number
+    for key, online_qty in online_per_group.items():
+        per_group[key] = max(per_group.get(key, 0.0), online_qty)
     for it in items.values():
         tkey = _type_key(it["lines"][0], it["cat"])
         prior = sum(q for (g, k), q in per_group.items() if k == tkey)

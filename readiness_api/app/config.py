@@ -49,6 +49,20 @@ class Settings:
     anthropic_model: str = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
     groq_model: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    # Amazon discovery: Tavily retrieves live candidates; Claude Haiku structures/ranks them.
+    tavily_api_key: str = os.getenv("TAVILY_API_KEY", "")
+    amazon_haiku_model: str = os.getenv("AMAZON_HAIKU_MODEL", "claude-haiku-4-5")
+    # Browserless authenticated Amazon India profile for approved cart preparation.
+    browserless_api_key: str = os.getenv("BROWSERLESS_API_KEY", "")
+    browserless_profile: str = os.getenv("BROWSERLESS_PROFILE", "amazon-in")
+    browserless_region: str = os.getenv("BROWSERLESS_REGION", "production-sfo.browserless.io")
+    browserless_session_timeout_ms: int = int(os.getenv("BROWSERLESS_SESSION_TIMEOUT_MS", "120000"))
+    # Only this designated admin may receive an interactive private Amazon session URL.
+    browserless_live_login_email: str = os.getenv("BROWSERLESS_LIVE_LOGIN_EMAIL", os.getenv("ADMIN_EMAIL", ""))
+    # Opt-in, server-only login credentials for the designated purchasing administrator.
+    amazon_auto_login: bool = os.getenv("AMAZON_AUTO_LOGIN", "false").strip().lower() in ("true", "1", "yes")
+    amazon_email: str = field(default_factory=lambda: os.getenv("AMAZON_EMAIL", ""), repr=False)
+    amazon_password: str = field(default_factory=lambda: os.getenv("AMAZON_PASSWORD", ""), repr=False)
 
     # --- purchasing ---
     # If a vendor's quote is more than this % above the approved estimate, it needs re-approval.
@@ -80,6 +94,8 @@ class Settings:
     notify_team_by_email: bool = os.getenv("NOTIFY_TEAM_BY_EMAIL", "true").lower() == "true"
     # Inspection photos the AI looks at (Anthropic only). 0 = notes only.
     ai_photo_limit: int = int(os.getenv("AI_PHOTO_LIMIT", "8"))
+    # Optional India-only procurement demo; never changes property addresses or historical currencies.
+    purchasing_market_override: str = os.getenv("PURCHASING_MARKET_OVERRIDE", "").strip().upper()
     # Shops checked for the home market. Defaults come from app/marketplaces.py for MARKET_COUNTRY.
     online_price_sites: list[str] = field(default_factory=lambda: _list("ONLINE_PRICE_SITES") or sites_for(_COUNTRY))
     market_country: str = _COUNTRY                              # two-letter code, used for web search location

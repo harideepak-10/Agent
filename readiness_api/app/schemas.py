@@ -112,6 +112,9 @@ class CatalogItemUpdate(BaseModel):
 
 class CatalogItemOut(CatalogItemIn, ORM):
     id: int
+    # Imported checklist items may not include a price yet; zero represents
+    # "not provided" until online pricing or an admin fills it in.
+    unit_price_estimate: float = Field(0, ge=0)
 
 
 class ChecklistLine(BaseModel):
@@ -423,13 +426,16 @@ class AcceptIn(BaseModel):
 class DecideIn(BaseModel):
     choices: dict[str, str] = Field(default_factory=dict, description='Override the recommendation per item key: '
                                     '"online", a purchase request id, or "none". Items not listed use the recommendation.')
+    marketplace_urls: Optional[dict[str, str]] = Field(None, description="Exact displayed marketplace URLs by item key.")
+    marketplace_tokens: Optional[dict[str, str]] = Field(None, description="Server-issued proof of the reviewed listing per selected online item. When present, all item choices must be explicit.")
 
 
 class BoughtIn(BaseModel):
-    order_id: Optional[str] = Field(None, description="Amazon / Flipkart order number")
-    tracking_number: Optional[str] = Field(None, description="Courier tracking number (AWB), if already shipped")
-    amount_paid: Optional[float] = Field(None, gt=0, description="Defaults to the online prices found")
+    order_id: Optional[str] = Field(None, max_length=100, description="Amazon / Flipkart order number")
+    tracking_number: Optional[str] = Field(None, max_length=100, description="Courier tracking number (AWB), if already shipped")
+    amount_paid: Optional[float] = Field(None, gt=0, allow_inf_nan=False, description="Actual amount in the request currency; defaults to estimated online prices")
     note: Optional[str] = None
+    line_quantities: Optional[dict[int, float]] = Field(None, description="Actual purchased quantity per approved line ID. Omitted lines remain pending. Required order ID when provided.")
 
 
 class StatusUpdateIn(BaseModel):

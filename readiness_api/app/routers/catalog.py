@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import uuid
 
-from fastapi import APIRouter, Body, Depends, HTTPException, UploadFile
+from fastapi import APIRouter, Body, Depends, File, HTTPException, UploadFile
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -22,6 +22,8 @@ router = APIRouter(
 )
 
 MAX_ATTACHMENT_SIZE = 15 * 1024 * 1024
+MAX_BATCH_SIZE = 50 * 1024 * 1024
+MAX_ATTACHMENT_COUNT = 10
 
 ALLOWED_EXTENSIONS = {
     "pdf", "xlsx", "csv", "docx", "jpg", "jpeg", "png"
@@ -175,79 +177,90 @@ def _make_catalog_key(name: str, db: Session) -> str:
 @router.post(
     "/attachments/extract",
     dependencies=[Depends(staff)],
-    summary="Upload a product document and extract catalog items for review",
+    summary="Upload one or more supplier documents and extract catalog items",
 )
 async def extract_catalog_attachment(
-    file: UploadFile,
+    files: list[UploadFile] = File(default=[]),
+    file: UploadFile | None = File(default=None),
     db: Session = Depends(get_db),
 ):
-    filename = file.filename or "attachment"
-    extension = _attachment_extension(filename)
+    # `file` remains accepted for compatibility with older clients.
+    uploads = list(files or [])
+    if file is not None:
+        uploads.append(file)
+    if not uploads:
+        raise HTTPException(400, "Choose at least one attachment.")
+    if len(uploads) > MAX_ATTACHMENT_COUNT:
+        raise HTTPException(400, f"Upload no more than {MAX_ATTACHMENT_COUNT} files at once.")
 
-    if extension not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            400,
-            "Unsupported file format. Upload PDF, XLSX, CSV, DOCX, JPG or PNG.",
-        )
-
+    total_bytes = 0
+    attachment_keys: list[str] = []
+    extracted: list[dict] = []
+    filenames: list[str] = []
     try:
-        data = await file.read(MAX_ATTACHMENT_SIZE + 1)
+        for uploaded in uploads:
+            filename = uploaded.filename or "attachment"
+            extension = _attachment_extension(filename)
+            if extension not in ALLOWED_EXTENSIONS:
+                raise HTTPException(400, f"Unsupported format for {filename}. Upload PDF, XLSX, CSV, DOCX, JPG or PNG.")
+            data = await uploaded.read(MAX_ATTACHMENT_SIZE + 1)
+            if not data:
+                raise HTTPException(400, f"{filename} is empty.")
+            if len(data) > MAX_ATTACHMENT_SIZE:
+                raise HTTPException(413, f"{filename} exceeds the 15 MB per-file limit.")
+            total_bytes += len(data)
+            if total_bytes > MAX_BATCH_SIZE:
+                raise HTTPException(413, "Combined upload size cannot exceed 50 MB.")
 
-        if not data:
-            raise HTTPException(400, "The uploaded file is empty.")
-
-        if len(data) > MAX_ATTACHMENT_SIZE:
-            raise HTTPException(
-                413,
-                "Attachment is too large. Maximum allowed size is 15 MB.",
-            )
-
-        attachment_key = f"catalog-attachments/{uuid.uuid4().hex}"
-
-        stored_file = StoredFile(
-            key=attachment_key,
-            content_type=file.content_type or "application/octet-stream",
-            size=len(data),
-            data=data,
-        )
-
-        # Preserve the original attachment before extraction.
-        db.add(stored_file)
-        db.commit()
-
-        try:
-            # Pass the database session so the extraction service
-            # performs the improved duplicate detection itself.
-            products = extract_products(
-                filename=filename,
+            attachment_key = f"catalog-attachments/{uuid.uuid4().hex}"
+            db.add(StoredFile(
+                key=attachment_key,
+                content_type=uploaded.content_type or "application/octet-stream",
+                size=len(data),
                 data=data,
-                content_type=file.content_type or "application/octet-stream",
-                db=db,
-            )
+            ))
+            db.commit()
+            attachment_keys.append(attachment_key)
+            filenames.append(filename)
 
-        except ValueError as exc:
-            raise HTTPException(422, str(exc))
+            try:
+                rows = extract_products(
+                    filename=filename,
+                    data=data,
+                    content_type=uploaded.content_type or "application/octet-stream",
+                    db=None,
+                )
+            except ValueError as exc:
+                raise HTTPException(422, f"{filename}: {exc}") from exc
+            except RuntimeError as exc:
+                raise HTTPException(503, str(exc)) from exc
+            except Exception as exc:
+                raise HTTPException(422, f"Could not extract {filename}: {exc}") from exc
+            for row in rows:
+                row["source_filename"] = filename
+                extracted.append(row)
 
-        except RuntimeError as exc:
-            raise HTTPException(503, str(exc))
-
-        except Exception as exc:
-            raise HTTPException(
-                422,
-                f"Could not extract products from this attachment: {str(exc)}",
-            )
-
+        # Run duplicate detection once over the combined batch so repeated
+        # products across separate files are caught as well.
+        from ..services.catalog_extract import detect_duplicates, merge_duplicate_products
+        # Compare rows from every uploaded document together. The AI only
+        # groups duplicate row indexes; source values are merged deterministically.
+        merged_products = merge_duplicate_products(extracted)
+        products = detect_duplicates(merged_products, db)
         return {
-            "message": "Attachment processed successfully.",
-            "attachment_key": attachment_key,
-            "filename": filename,
-            "attachment_url": f"/media/{attachment_key}",
+            "message": "Attachments processed successfully.",
+            "attachment_keys": attachment_keys,
+            "attachment_key": attachment_keys[0],
+            "filenames": filenames,
+            "filename": filenames[0] if len(filenames) == 1 else f"{len(filenames)} files",
+            "attachment_urls": [f"/media/{key}" for key in attachment_keys],
             "total_products": len(products),
+            "total_files": len(filenames),
             "products": products,
         }
-
     finally:
-        await file.close()
+        for uploaded in uploads:
+            await uploaded.close()
 
 
 # ---------------------------------------------------------------------------
@@ -263,17 +276,17 @@ def confirm_catalog_attachment(
     body: dict = Body(...),
     db: Session = Depends(get_db),
 ):
-    attachment_key = body.get("attachment_key")
-    products = body.get("products")
-
-    if not attachment_key or not isinstance(attachment_key, str):
-        raise HTTPException(400, "Attachment key is required.")
-
-    if not attachment_key.startswith("catalog-attachments/"):
+    attachment_keys = body.get("attachment_keys")
+    if attachment_keys is None:
+        legacy_key = body.get("attachment_key")
+        attachment_keys = [legacy_key] if isinstance(legacy_key, str) else []
+    if not isinstance(attachment_keys, list) or not attachment_keys or len(attachment_keys) > MAX_ATTACHMENT_COUNT:
+        raise HTTPException(400, "One or more attachment keys are required.")
+    if any(not isinstance(key, str) or not key.startswith("catalog-attachments/") for key in attachment_keys):
         raise HTTPException(400, "Invalid attachment key.")
-
-    if not db.get(StoredFile, attachment_key):
-        raise HTTPException(404, "Original attachment was not found.")
+    if any(not db.get(StoredFile, key) for key in attachment_keys):
+        raise HTTPException(404, "One or more original attachments were not found.")
+    products = body.get("products")
 
     if not isinstance(products, list) or not products:
         raise HTTPException(400, "No products were submitted.")
@@ -321,11 +334,11 @@ def confirm_catalog_attachment(
                 })
                 continue
 
-            if price <= 0:
+            if price < 0:
                 skipped.append({
                     "row": index,
                     "name": name,
-                    "reason": "A valid unit price is required",
+                    "reason": "Price cannot be negative",
                 })
                 continue
 
@@ -339,14 +352,25 @@ def confirm_catalog_attachment(
 
             sku = str(product.get("sku") or "").strip() or None
 
-            # Recheck duplicates at confirmation time because the
-            # catalog may have changed since extraction.
-            existing = db.scalar(
-                select(CatalogItem).where(
-                    CatalogItem.active.is_(True),
-                    CatalogItem.name.ilike(name),
-                ).limit(1)
-            )
+            # A repeated row in the same upload must never create or update
+            # the same catalog record a second time.
+            if product.get("duplicate_status") == "duplicate_in_upload":
+                skipped.append({
+                    "row": index,
+                    "name": name,
+                    "reason": "Repeated product in this upload; handled by its first occurrence.",
+                })
+                continue
+
+            # Recheck matches at confirmation time. The catalog may have
+            # changed since extraction, so never trust the preview alone.
+            existing = None
+            matched = product.get("matched_catalog_item") or {}
+            matched_id = matched.get("id") if isinstance(matched, dict) else None
+            if matched_id:
+                existing = db.get(CatalogItem, matched_id)
+                if existing is not None and not existing.active:
+                    existing = None
 
             if not existing and sku:
                 existing = db.scalar(
@@ -356,14 +380,18 @@ def confirm_catalog_attachment(
                     ).limit(1)
                 )
 
-            if existing:
-                skipped.append({
-                    "row": index,
-                    "name": name,
-                    "reason": f"Already exists as {existing.name}",
-                    "existing_item_id": existing.id,
-                })
-                continue
+            if not existing:
+                normalized = re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
+                for candidate in db.scalars(
+                    select(CatalogItem).where(CatalogItem.active.is_(True))
+                ).all():
+                    candidate_names = (candidate.name, candidate.search_name)
+                    if any(
+                        re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip() == normalized
+                        for value in candidate_names
+                    ):
+                        existing = candidate
+                        break
 
             brand = str(product.get("brand") or "").strip()
             model = str(product.get("model") or "").strip()
@@ -383,6 +411,36 @@ def confirm_catalog_attachment(
                     if description
                     else extra
                 )
+
+            if existing is not None:
+                # Existing products are updated in place. Keep their stable
+                # catalog key and only replace fields present in the upload.
+                if product.get("category"):
+                    existing.category = str(product["category"])[:64]
+                if product.get("unit"):
+                    existing.unit = str(product["unit"])[:20]
+                if quantity > 0:
+                    existing.qty = quantity
+                if price > 0:
+                    existing.unit_price_estimate = price
+                if sku:
+                    existing.store_sku = sku
+                if search_name:
+                    existing.search_name = search_name[:200]
+                if product.get("store"):
+                    existing.store = str(product["store"])[:60]
+                if product.get("product_url"):
+                    existing.product_url = str(product["product_url"])[:1000]
+                if description:
+                    existing.description = description
+                db.flush()
+                saved.append({
+                    "id": existing.id,
+                    "name": existing.name,
+                    "key": existing.key,
+                    "action": "updated",
+                })
+                continue
 
             item = CatalogItem(
                 key=_make_catalog_key(name, db),
@@ -416,6 +474,7 @@ def confirm_catalog_attachment(
                 "id": item.id,
                 "name": item.name,
                 "key": item.key,
+                "action": "created",
             })
 
         db.commit()
@@ -434,6 +493,8 @@ def confirm_catalog_attachment(
     return {
         "message": "Catalog import completed.",
         "saved_count": len(saved),
+        "created_count": sum(1 for row in saved if row.get("action") == "created"),
+        "updated_count": sum(1 for row in saved if row.get("action") == "updated"),
         "skipped_count": len(skipped),
         "saved": saved,
         "skipped": skipped,

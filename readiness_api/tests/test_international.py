@@ -16,8 +16,8 @@ class FakeSearch(AnthropicClient):
     def __init__(self):
         pass
 
-    def search_json(self, system, user, domains, max_uses=10):
-        FakeSearch.seen.append((system, user, list(domains)))
+    def search_json(self, system, user, domains, max_uses=10, location_country=None):
+        FakeSearch.seen.append((system, user, list(domains), location_country))
         return {"items": [
             {"name": "Toaster", "store": "Amazon", "in_stock": False, "url": "https://www.amazon.ca/dp/A"},
             {"name": "Iron", "store": "Walmart", "title": "Steam iron", "price": 9999, "url": "https://www.walmart.ca/p/1"}]}
@@ -71,7 +71,7 @@ def test_online_check_flags_out_of_stock_and_sends_country_details(client, monke
     pr = _requests(client, pid)[0]
     r = client.post(f"/purchase-requests/{pr['id']}/online-prices")
     assert r.status_code == 200, r.text
-    system, user, domains = FakeSearch.seen[0]
+    system, user, domains, location_country = FakeSearch.seen[0]
     assert "Canada (CAD)" in system and "Ship to: Canada" in user and "amazon.ca" in domains
     rows = {x["name"]: x for x in r.json()["rows"]}
     assert "out_of_stock" in rows["Toaster"]["flags"] and rows["Toaster"]["out_of_stock_at"] == ["Amazon"]
@@ -95,3 +95,78 @@ def test_flags_are_saved_on_the_lines_and_other_flags_are_kept(client, monkeypat
         flags = {l.name: l.flags for l in db.query(PurchaseLine).filter_by(request_id=pr["id"])}
     assert flags["Iron"] == ["duplicate", "price_high"]
     assert flags["Toaster"] == ["out_of_stock"]
+
+
+def test_online_result_validation_rejects_wrong_items_prices_and_unsearched_domains():
+    from app.services.compare import _validated_online_items
+
+    items = [{"name": "Kettle"}]
+    result = {"items": [
+        {"name": "Kettle", "store": "Amazon", "title": "Good kettle", "price": "₹1,299", "url": "https://www.amazon.in/dp/ABC"},
+        {"name": "Kettle", "store": "Fake store", "price": 1, "url": "https://amazon.in.attacker.example/product"},
+        {"name": "Unknown item", "store": "Amazon", "price": 10, "url": "https://amazon.in/dp/XYZ"},
+        {"name": "Kettle", "store": "Amazon", "price": "NaN", "url": "https://amazon.in/dp/DEF"},
+        {"name": "Kettle", "store": "Amazon", "in_stock": False, "url": "https://amazon.in/dp/OOS"},
+    ]}
+
+    accepted, out_of_stock = _validated_online_items(result, items, ["amazon.in"])
+
+    assert len(accepted) == 1
+    assert accepted[0]["name"] == "Kettle"
+    assert accepted[0]["price"] == 1299
+    assert accepted[0]["store"] == "Amazon"
+    assert out_of_stock == {"kettle": ["Amazon"]}
+
+
+def test_online_result_validation_rejects_wrong_response_shape():
+    from app.services.compare import _validated_online_items
+    from app.services.procurement import ProcurementError
+
+    with pytest.raises(ProcurementError, match="unexpected response"):
+        _validated_online_items({"products": []}, [{"name": "Kettle"}], ["amazon.in"])
+
+    with pytest.raises(ProcurementError, match="invalid items list"):
+        _validated_online_items({"items": {}}, [{"name": "Kettle"}], ["amazon.in"])
+
+
+def test_failed_online_response_does_not_delete_last_successful_prices(client, monkeypatch):
+    from app.db import SessionLocal
+    from app.models import OnlinePrice
+    import app.services.compare as cm
+
+    class BadSearch(FakeSearch):
+        def search_json(self, system, user, domains, max_uses=10, location_country=None):
+            return {"products": []}  # valid JSON, but not the required schema
+
+    pid = _setup(client, TORONTO, monkeypatch)
+    pr = _requests(client, pid)[0]
+    with SessionLocal() as db:
+        db.add(OnlinePrice(
+            group_id=pr["group_id"], item_name="Kettle", store="Amazon",
+            title="Previously checked kettle", price=120, url="https://www.amazon.ca/dp/OLD",
+        ))
+        db.commit()
+
+    monkeypatch.setattr(cm, "get_llm", lambda: BadSearch())
+    response = client.post(f"/purchase-requests/{pr['id']}/online-prices")
+    assert response.status_code == 409
+
+    with SessionLocal() as db:
+        saved = db.query(OnlinePrice).filter_by(group_id=pr["group_id"]).one()
+        assert saved.title == "Previously checked kettle"
+        assert saved.price == 120
+
+
+def test_online_result_validation_does_not_accept_only_unverifiable_listings():
+    from app.services.compare import _validated_online_items
+    from app.services.procurement import ProcurementError
+
+    with pytest.raises(ProcurementError, match="none had a verifiable"):
+        _validated_online_items(
+            {"items": [{
+                "name": "Kettle", "store": "Amazon", "price": 100,
+                "url": "https://amazon.in.attacker.example/dp/FAKE",
+            }]},
+            [{"name": "Kettle"}],
+            ["amazon.in"],
+        )
