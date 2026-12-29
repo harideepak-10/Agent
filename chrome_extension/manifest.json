@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Property Readiness – Amazon Cart",
-  "version": "0.1.6",
+  "version": "0.1.8",
   "description": "Review an approved shopping list and prepare an Amazon.in cart in your own signed-in Chrome browser. Never checks out.",
   "permissions": ["storage", "scripting"],
   "host_permissions": ["https://www.amazon.in/*", "https://amazon.in/*"],

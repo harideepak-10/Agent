@@ -59,7 +59,11 @@ $('returnApp').addEventListener('click',async()=>{
 });
 $('confirmed').addEventListener('change',()=>{$('start').disabled=!plan||!$('confirmed').checked;});
 $('stop').addEventListener('click',()=>{cancelled=true;$('stop').disabled=true;$('note').textContent='Stopping after current cart action is checked…';});
-$('openCart').addEventListener('click',async()=>{if(tabId!=null)await chrome.tabs.update(tabId,{active:true}).catch(()=>{});});
+$('openCart').addEventListener('click',async()=>{
+  if(tabId==null)return;
+  try{await chrome.tabs.update(tabId,{active:true});}
+  catch{$('note').textContent='The prepared Amazon tab is no longer available. Check your Amazon cart manually before retrying.';}
+});
 $('start').addEventListener('click',async()=>{
   if(!$('confirmed').checked||!plan||!reviewJob)return;
   $('start').disabled=true;$('consent').hidden=true;
@@ -69,14 +73,15 @@ $('start').addEventListener('click',async()=>{
     plan=checked.plan;
     const ledger=await openCartLedger(chromeCartStorage(checked.sourceOrigin));
     $('note').textContent='Checking your existing Amazon cart…';
-    const tab=await chrome.tabs.create({url:'about:blank',active:true});tabId=tab.id;
-    $('stop').hidden=false;$('openCart').hidden=false;
+    // Prepare in the background, keeping the review and progress in view.
+    const reviewTab=await chrome.tabs.getCurrent();
+    const tab=await chrome.tabs.create({url:'about:blank',active:false,
+      ...(Number.isInteger(reviewTab?.windowId)?{windowId:reviewTab.windowId}:{})});tabId=tab.id;
+    $('stop').hidden=false;
     const result=await processBatch(plan,adapter,ledger,render,()=>cancelled);
-    $('note').textContent=`Verified ${result.verifiedUnits} of ${result.requestedUnits} requested units. ${result.verifiedUnits < result.requestedUnits || result.stopped ? 'Some items still need review. ' : ''}${result.safeToOpenCart ? 'The Amazon cart is open.' : 'Amazon needs manual review in the managed tab.'} No order or payment was made.`;
-    // Review the same Amazon tab, including any visible challenge or error. Do not open checkout.
-    await chrome.tabs.update(tabId,{active:true}).catch(()=>{});
+    $('note').textContent=`Verified ${result.verifiedUnits} of ${result.requestedUnits} requested units. ${result.verifiedUnits < result.requestedUnits || result.stopped ? 'Some items still need review. ' : ''}${result.safeToOpenCart ? 'The Amazon cart is ready in the background.' : 'Amazon needs manual review in the managed tab.'} Click View Amazon tab to review. No order or payment was made.`;
   }catch(e){await showFailure(e);}
-  finally{$('start').hidden=true;$('stop').hidden=true;await send('FINISH').catch(()=>{});}
+  finally{$('start').hidden=true;$('stop').hidden=true;$('openCart').hidden=tabId==null;await send('FINISH').catch(()=>{});}
 });
 try{
   const initial=await send('GET_PLAN');
