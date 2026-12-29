@@ -14,6 +14,9 @@ import ListingBuilder from "./ListingBuilder";
 import PrCard from "./PrCard";
 import PropertyFields, { propertyBody, savePropertyPhoto } from "./PropertyFields";
 
+// Keep these property features hidden until the owner explicitly approves showing them again.
+const SHOW_ONBOARDING_AND_LISTING = false;
+
 export default function PropertyDetail() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
@@ -36,7 +39,7 @@ export default function PropertyDetail() {
   const { r, findings, inspections, prs } = data;
   const p = r.property;
   // With no tab picked, open the one that fits where the property is: orders in progress live under Purchases.
-  const tab = tabParam || (["purchasing", "in_transit", "awaiting_install"].includes(r.stage) ? "purchases" : "overview");
+  const defaultTab = ["purchasing", "in_transit", "awaiting_install"].includes(r.stage) ? "purchases" : "overview";
   const cur = r.currency;
   const openF = findings.filter((f) => f.status === "open");
   // Orders still moving (waiting, confirmed, on the way, delivered) vs finished ones for History.
@@ -49,7 +52,12 @@ export default function PropertyDetail() {
   const pastInspections = inspections.slice(1);
   const historyCount = pastOrders.length + pastInspections.length;
   const tabs = [["overview", "Overview"], ["findings", "Needs buying", openF.length], ["purchases", "Purchases", currentOrders.length],
-    ["inspections", "Inspection"], ["history", "History", historyCount], ...(staff ? [["onboarding", "Onboarding"], ["listing", "Listing Builder"], ["record", "Order record"], ["details", "Details"]] : [])];
+    ["inspections", "Inspection"], ["history", "History", historyCount], ...(staff ? [
+      ...(SHOW_ONBOARDING_AND_LISTING ? [["onboarding", "Onboarding"], ["listing", "Listing Builder"]] : []),
+      ["record", "Order record"], ["details", "Details"],
+    ] : [])];
+  // Old bookmarks must not open a hidden (or otherwise unavailable) tab.
+  const tab = tabs.some(([key]) => key === tabParam) ? tabParam : defaultTab;
 
   const autoRequests = async () => {
     try {
@@ -247,8 +255,8 @@ export default function PropertyDetail() {
             </section>}
           </> : <div className="panel empty">Nothing here yet. Finished orders and earlier inspections will show here.</div>)}
 
-          {tab === "onboarding" && staff && <Onboarding propertyId={id} staff={staff} />}
-          {tab === "listing" && staff && <ListingBuilder propertyId={id} />}
+          {SHOW_ONBOARDING_AND_LISTING && tab === "onboarding" && staff && <Onboarding propertyId={id} staff={staff} />}
+          {SHOW_ONBOARDING_AND_LISTING && tab === "listing" && staff && <ListingBuilder propertyId={id} />}
           {tab === "record" && staff && <OrderDocument propertyId={id} code={p.code} staff={staff} />}
 
           {tab === "details" && staff && (
